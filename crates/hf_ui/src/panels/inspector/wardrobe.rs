@@ -1,7 +1,7 @@
 use crate::icons::Icon;
 use crate::theme::ThemeTokens;
 use egui::Color32;
-use hf_core::{ClothPattern, DecalMode, DecalZone, DirtyFlags, HumanParams};
+use hf_core::{ClothPattern, DecalMode, DecalZone, DirtyFlags, EyewearStyle, HumanParams, MaskStyle};
 
 use crate::panels::catalog;
 use crate::panels::{StudioContext, StudioUiState, UiActions};
@@ -327,6 +327,12 @@ pub(crate) fn hat_tab(
                                 .accessories
                                 .retain(|accessory| accessory != id);
                         } else {
+                            if EyewearStyle::from_id(id).is_some() {
+                                human.wardrobe.accessories.retain(|id| EyewearStyle::from_id(id).is_none());
+                            }
+                            if MaskStyle::from_id(id).is_some() {
+                                human.wardrobe.accessories.retain(|id| MaskStyle::from_id(id).is_none());
+                            }
                             human.wardrobe.accessories.push(id.to_owned());
                         }
                         track(actions, response, geometry);

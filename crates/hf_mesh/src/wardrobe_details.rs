@@ -193,39 +193,6 @@ pub(crate) fn accessory(shape: &BodyShape, id: &str, top: Option<&SubMesh>) -> O
     let mut part = mesh(id, MaterialSlot::Accessory);
     let h = shape.height;
     match id {
-        "glasses_round" => {
-            let eye = shape.eye_half_spacing;
-            let r = shape.head_radii.x * 0.34;
-            let y = shape.eye_y;
-            let z = shape.eye_z + shape.head_radii.z * 0.19;
-            for sign in [-1.0, 1.0] {
-                let start = part.vertices.len() as u32;
-                for i in 0..=16 {
-                    let angle = i as f32 / 16.0 * TAU;
-                    for radius in [r * 0.88, r] {
-                        let p = Vec3::new(
-                            sign * eye + angle.cos() * radius,
-                            y + angle.sin() * radius * 0.81,
-                            z - (sign * angle.cos()).max(0.0) * r * 0.27,
-                        );
-                        rigid_vertex(&mut part, shape.world_point(p), Vec3::Z, [0.0, 0.0], 6);
-                    }
-                    if i < 16 {
-                        let p = start + i * 2;
-                        add_quad(&mut part, [p, p + 1, p + 3, p + 2]);
-                    }
-                }
-            }
-            let span = (eye - r * 0.88).max(0.003);
-            patch(
-                &mut part,
-                shape.world_point(Vec3::new(0.0, y + r * 0.13, z + 0.001)),
-                Vec3::X * span * h,
-                Vec3::Y * r * h * 0.095,
-                Vec3::Z,
-                6,
-            );
-        }
         "belt_tactical" => {
             let rx = (shape.hip_joint.x + shape.leg_thickness * 0.78) * 1.03;
             let y = shape.hip_y + 0.04;

@@ -384,6 +384,50 @@ pub struct WardrobeParams {
     pub accessories: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EyewearStyle {
+    Round,
+    White,
+    Sunglasses,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MaskStyle {
+    Medical,
+    Tactical,
+}
+
+impl MaskStyle {
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Medical => "mask_medical",
+            Self::Tactical => "mask_tactical",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        [Self::Medical, Self::Tactical]
+            .into_iter()
+            .find(|style| style.id() == id)
+    }
+}
+
+impl EyewearStyle {
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Round => "glasses_round",
+            Self::White => "glasses_white",
+            Self::Sunglasses => "glasses_sunglasses",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        [Self::Round, Self::White, Self::Sunglasses]
+            .into_iter()
+            .find(|style| style.id() == id)
+    }
+}
+
 impl Default for WardrobeParams {
     fn default() -> Self {
         Self {

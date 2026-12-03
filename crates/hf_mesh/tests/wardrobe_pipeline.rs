@@ -84,7 +84,6 @@ fn all_procedural_items_are_fitted_and_institution_outfits_remove_covered_skin()
         ),
         (
             &[
-                "glasses_round",
                 "belt_tactical",
                 "epaulettes",
                 "nametag_plate",

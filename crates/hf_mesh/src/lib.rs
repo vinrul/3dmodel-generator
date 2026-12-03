@@ -5,10 +5,12 @@
 //! generator (Human today, Animal/Building/Prop later) and consumed unchanged by
 //! the viewport, texture baking and `.glb`/`.fbx`/`.blend` exporters.
 
+mod eyewear;
 mod hair;
 mod head_cage;
 mod head_face;
 mod human_body;
+mod mask;
 mod model;
 mod skinning;
 mod wardrobe;

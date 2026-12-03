@@ -60,6 +60,52 @@ fn assert_valid_glb(bytes: &[u8]) -> Gltf {
 }
 
 #[test]
+fn eyewear_lens_opacity_is_preserved_in_glb() {
+    use hf_core::EyewearStyle;
+
+    for (style, expected_alpha) in [(EyewearStyle::White, 0.12), (EyewearStyle::Sunglasses, 0.94)] {
+        let mut params = HumanParams::default();
+        params.wardrobe.accessories.push(style.id().to_owned());
+        let model = build_human_model(&params).unwrap();
+        let bytes = write_glb(&model, &BakedTextureSet::new(), &[]).unwrap();
+        let document = assert_valid_glb(&bytes);
+        let lenses: Vec<_> = document.materials()
+            .filter(|material| material.alpha_mode() == gltf::material::AlphaMode::Blend)
+            .collect();
+        assert_eq!(lenses.len(), 1);
+        assert!((lenses[0].pbr_metallic_roughness().base_color_factor()[3] - expected_alpha).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn masks_export_as_opaque_cloth_with_their_own_materials() {
+    use hf_core::MaskStyle;
+
+    for (style, expected, triangles) in [
+        (MaskStyle::Medical, [0.48, 0.79, 0.74], 84),
+        (MaskStyle::Tactical, [0.13, 0.14, 0.15], 192),
+    ] {
+        let mut params = HumanParams::default();
+        params.wardrobe.accessories.push(style.id().into());
+        let model = build_human_model(&params).unwrap();
+        let parts: Vec<_> = model.submeshes.iter().filter(|part| !part.indices.is_empty()).collect();
+        let index = parts.iter().position(|part| part.material_slot == MaterialSlot::MaskCloth(style)).unwrap();
+        let bytes = write_glb(&model, &BakedTextureSet::new(), &[]).unwrap();
+        let gltf = assert_valid_glb(&bytes);
+        let mask = gltf.meshes().next().unwrap().primitives().nth(index).unwrap();
+        let material = mask.material();
+        assert_eq!(mask.indices().unwrap().count(), triangles * 3);
+        assert_eq!(material.alpha_mode(), gltf::material::AlphaMode::Opaque);
+        assert!(material.double_sided());
+        let [r, g, b, _] = material.pbr_metallic_roughness().base_color_factor();
+        for (linear, srgb) in [r, g, b].into_iter().zip(expected) {
+            let encoded = 1.055 * linear.powf(1.0 / 2.4) - 0.055;
+            assert!((encoded - srgb).abs() < 1e-5);
+        }
+    }
+}
+
+#[test]
 fn rigged_human_exports_logo_textures_skin_and_animations() {
     let mut params = HumanParams::default();
     params.wardrobe.top_id = "tactical_shirt".into();

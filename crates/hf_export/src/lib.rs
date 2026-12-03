@@ -9,6 +9,7 @@ mod glb_writer;
 
 use std::collections::HashMap;
 
+use hf_core::{EyewearStyle, MaskStyle};
 use hf_mesh::MaterialSlot;
 use thiserror::Error;
 
@@ -39,6 +40,32 @@ pub struct BakedMaterial {
 }
 
 impl BakedMaterial {
+    #[must_use]
+    pub fn for_face_accessory(slot: &MaterialSlot) -> Option<Self> {
+        let (base_color_factor, metallic_factor, roughness_factor, alpha_blend) = match slot {
+            MaterialSlot::EyewearFrame(style) => match style {
+                EyewearStyle::Round => ([0.23, 0.19, 0.15, 1.0], 0.55, 0.31, false),
+                EyewearStyle::White => ([0.94, 0.94, 0.92, 1.0], 0.02, 0.28, false),
+                EyewearStyle::Sunglasses => ([0.08, 0.08, 0.09, 1.0], 0.02, 0.25, false),
+            },
+            MaterialSlot::EyewearLens(EyewearStyle::Sunglasses) =>
+                ([0.10, 0.12, 0.15, 0.94], 0.0, 0.15, true),
+            MaterialSlot::EyewearLens(_) => ([0.88, 0.94, 0.97, 0.12], 0.0, 0.10, true),
+            MaterialSlot::MaskCloth(MaskStyle::Medical) => ([0.48, 0.79, 0.74, 1.0], 0.0, 0.85, false),
+            MaterialSlot::MaskCloth(MaskStyle::Tactical) => ([0.13, 0.14, 0.15, 1.0], 0.0, 0.93, false),
+            MaterialSlot::MaskElastic => ([0.88, 0.91, 0.89, 1.0], 0.0, 0.90, false),
+            _ => return None,
+        };
+        Some(Self {
+            base_color_factor,
+            metallic_factor,
+            roughness_factor,
+            double_sided: alpha_blend || matches!(slot, MaterialSlot::MaskCloth(_) | MaterialSlot::MaskElastic),
+            alpha_blend,
+            albedo: None,
+        })
+    }
+
     /// Opaque material from a plain sRGB color.
     #[must_use]
     pub fn opaque(base_color_factor: [f32; 3]) -> Self {

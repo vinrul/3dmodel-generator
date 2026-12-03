@@ -1,7 +1,8 @@
 use std::f32::consts::TAU;
 
 use glam::{Vec2, Vec3};
-use hf_core::{GeneratorKind, GeneratorPayload, HumanParams};
+use hf_core::{EyewearStyle, GeneratorKind, GeneratorPayload, HumanParams, MaskStyle};
+use hf_rig::skeleton::{BONE_LEFT_EYE, BONE_NECK, BONE_RIGHT_EYE};
 use hf_rig::{build_skeleton_from_proportions, builtin_animation_clips};
 
 use crate::glb_loader::{TemplateCatalog, TemplateCategory};
@@ -193,16 +194,66 @@ pub fn build_human_with_templates(
     } else {
         submeshes.extend(hat);
     }
-    for id in &outfit.accessories {
+    let eyewear_index = outfit.accessories.iter().rposition(|id| EyewearStyle::from_id(id).is_some());
+    let mask_index = outfit.accessories.iter().rposition(|id| MaskStyle::from_id(id).is_some());
+    for (index, id) in outfit.accessories.iter().enumerate() {
+        let eyewear = EyewearStyle::from_id(id);
+        let mask = MaskStyle::from_id(id);
+        if (eyewear.is_some() && Some(index) != eyewear_index)
+            || (mask.is_some() && Some(index) != mask_index)
+        {
+            continue;
+        }
         let accessories = fit(TemplateCategory::Accessory, id);
-        if accessories.is_empty() {
+        if !accessories.is_empty() {
+            submeshes.extend(accessories);
+        } else if let Some(style) = eyewear {
+            let shape = body.shape();
+            let size = shape.head_radii.y * shape.ear_scale;
+            let ears = [1.0, -1.0].map(|side| {
+                let seat = Vec3::new(
+                    side * (shape.ear_x + size * 0.09),
+                    shape.ear_y + size * 0.28,
+                    shape.head_center.z,
+                );
+                crate::eyewear::EarFit {
+                    seat: shape.world_point(seat),
+                    behind: shape.world_point(seat - Vec3::new(side * 0.04, 0.25, 0.20) * size),
+                }
+            });
+            let eyes = [bones[BONE_LEFT_EYE], bones[BONE_RIGHT_EYE]];
+            let parts = crate::eyewear::build(style, eyes, ears, &submeshes);
+            submeshes.extend(parts);
+        } else if let Some(style) = mask {
+            let shape = body.shape();
+            let fit = crate::mask::Fit {
+                eyes: (bones[BONE_LEFT_EYE] + bones[BONE_RIGHT_EYE]) * 0.5,
+                chin: shape.world_point(Vec3::new(0.0, shape.chin_y, shape.head_center.z)),
+                neck: bones[BONE_NECK],
+                ears: [1.0, -1.0].map(|side| {
+                    let size = shape.head_radii.y * shape.ear_scale;
+                    let center = Vec3::new(
+                        side * (shape.ear_x + size * (0.048 + 0.10 * shape.ear_protrusion)),
+                        shape.ear_y + shape.head_radii.y * 0.08,
+                        shape.head_center.z,
+                    );
+                    crate::mask::Ear {
+                        root: shape.world_point(Vec3::new(side * shape.ear_x, center.y, center.z)),
+                        rim: [(0.32, -0.08), (0.25, -0.17), (0.03, -0.18), (-0.18, -0.12), (-0.28, -0.02)]
+                            .map(|(y, z)| shape.world_point(center + size * Vec3::new(
+                                side * (0.025 - z * 0.22), y, z,
+                            ))),
+                    }
+                }),
+            };
+            let parts = crate::mask::build(style, &fit, &submeshes[0]);
+            submeshes.extend(parts);
+        } else {
             let top = submeshes
                 .iter()
                 .find(|mesh| mesh.material_slot == MaterialSlot::TopCloth);
             let accessory = crate::wardrobe_details::accessory(body.shape(), id, top);
             submeshes.extend(accessory);
-        } else {
-            submeshes.extend(accessories);
         }
     }
     submeshes.extend(crate::wardrobe_details::badges(

@@ -18,8 +18,8 @@ pub use dirty::DirtyFlags;
 pub use error::CoreError;
 pub use history::{HistoryStack, MAX_HISTORY_SNAPSHOTS};
 pub use params::{
-    clamp_age, BodyParams, CharacterParams, ClothPattern, DecalMode, DecalZone, FaceParams, Gender,
-    HairParams, HumanParams, LogoDecal, MeshDetail, ProfileParams, WardrobeParams, MAX_AGE,
+    clamp_age, BodyParams, CharacterParams, ClothPattern, DecalMode, DecalZone, EyewearStyle, FaceParams, Gender,
+    HairParams, HumanParams, LogoDecal, MaskStyle, MeshDetail, ProfileParams, WardrobeParams, MAX_AGE,
     MIN_AGE,
 };
 pub use presets::{

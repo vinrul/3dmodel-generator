@@ -1,3 +1,5 @@
+use hf_core::{EyewearStyle, MaskStyle};
+
 use crate::icons::Icon;
 use crate::widgets::{AssetCard, DropdownItem};
 
@@ -157,7 +159,11 @@ pub const HAT_ITEMS: &[CatalogItem] = &[
 ];
 
 pub const ACCESSORIES: &[CatalogItem] = &[
-    CatalogItem { id: "glasses_round", label: "Kacamata Bulat" },
+    CatalogItem { id: EyewearStyle::Round.id(), label: "Kacamata Bulat Bening" },
+    CatalogItem { id: EyewearStyle::White.id(), label: "Bingkai Putih · Lensa Bening" },
+    CatalogItem { id: EyewearStyle::Sunglasses.id(), label: "Kacamata Hitam" },
+    CatalogItem { id: MaskStyle::Medical.id(), label: "Masker Kesehatan" },
+    CatalogItem { id: MaskStyle::Tactical.id(), label: "Masker Tactical" },
     CatalogItem { id: "belt_tactical", label: "Sabuk Taktis" },
     CatalogItem { id: "epaulettes", label: "Epaulette" },
     CatalogItem { id: "nametag_plate", label: "Papan Nama" },

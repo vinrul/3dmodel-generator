@@ -1,4 +1,4 @@
-use hf_core::{GeneratorKind, GeneratorPayload};
+use hf_core::{EyewearStyle, GeneratorKind, GeneratorPayload, MaskStyle};
 use hf_rig::{AnimationClipData, SkeletonData};
 use thiserror::Error;
 
@@ -20,6 +20,10 @@ pub enum MaterialSlot {
     /// UV-baked albedo for the `HatFront` decal.
     Hat,
     Accessory,
+    EyewearFrame(EyewearStyle),
+    EyewearLens(EyewearStyle),
+    MaskCloth(MaskStyle),
+    MaskElastic,
     /// Optional embossed 3D badge quad (references `LogoDecal::id`).
     Badge3D(u64),
     /// Future-ready slot for Animal fur, Building walls/roofs, Prop surfaces.
@@ -38,6 +42,10 @@ impl MaterialSlot {
             Self::Shoes => "shoes",
             Self::Hat => "hat",
             Self::Accessory => "accessory",
+            Self::EyewearFrame(_) => "eyewear_frame",
+            Self::EyewearLens(_) => "eyewear_lens",
+            Self::MaskCloth(_) => "mask",
+            Self::MaskElastic => "mask_elastic",
             Self::Badge3D(_) => "badge_3d",
             Self::Generic(_) => "generic",
         }

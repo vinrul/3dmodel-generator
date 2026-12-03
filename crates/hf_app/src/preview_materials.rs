@@ -252,6 +252,10 @@ impl PreviewTextures {
                     alpha_blend: false,
                     albedo: None,
                 },
+                MaterialSlot::EyewearFrame(_) | MaterialSlot::EyewearLens(_)
+                | MaterialSlot::MaskCloth(_) | MaterialSlot::MaskElastic => {
+                    BakedMaterial::for_face_accessory(&slot).expect("face accessory material")
+                }
                 MaterialSlot::Badge3D(id) => {
                     let layer = params.decals.iter().find(|layer| layer.id == *id);
                     let alpha = layer.map_or(0.0, |layer| layer.opacity);
@@ -641,6 +645,21 @@ pub fn preview_material(
             material.perceptual_roughness = 0.55;
             material.double_sided = true;
             material.cull_mode = None;
+        }
+        MaterialSlot::EyewearFrame(_) | MaterialSlot::EyewearLens(_)
+        | MaterialSlot::MaskCloth(_) | MaterialSlot::MaskElastic => {
+            let baked = BakedMaterial::for_face_accessory(slot).expect("face accessory material");
+            let [r, g, b, a] = baked.base_color_factor;
+            material.base_color = Color::srgba(r, g, b, a);
+            material.metallic = baked.metallic_factor;
+            material.perceptual_roughness = baked.roughness_factor;
+            if baked.alpha_blend {
+                material.alpha_mode = AlphaMode::Blend;
+            }
+            if baked.double_sided {
+                material.double_sided = true;
+                material.cull_mode = None;
+            }
         }
         MaterialSlot::Badge3D(id) => {
             let layer = params.decals.iter().find(|layer| layer.id == *id);

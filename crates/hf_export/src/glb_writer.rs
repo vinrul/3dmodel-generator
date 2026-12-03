@@ -77,7 +77,8 @@ fn write_model(
             continue;
         }
         let baked = textures.get(&submesh.material_slot);
-        let material = doc.push_material(baked)?;
+        let face_accessory = BakedMaterial::for_face_accessory(&submesh.material_slot);
+        let material = doc.push_material(baked.or(face_accessory.as_ref()))?;
         materials.insert(key, material);
     }
 
@@ -134,6 +135,10 @@ fn slot_key(slot: &hf_mesh::MaterialSlot) -> String {
     match slot {
         hf_mesh::MaterialSlot::Badge3D(id) => format!("badge_3d_{id}"),
         hf_mesh::MaterialSlot::Generic(name) => format!("generic_{name}"),
+        hf_mesh::MaterialSlot::EyewearFrame(style) | hf_mesh::MaterialSlot::EyewearLens(style) => {
+            format!("{}_{}", slot.label(), style.id())
+        }
+        hf_mesh::MaterialSlot::MaskCloth(style) => style.id().to_owned(),
         slot => slot.label().to_owned(),
     }
 }
@@ -335,7 +340,8 @@ impl Document {
         // Slots without baked inputs still export as a tasteful neutral grey.
         let fallback = BakedMaterial::opaque([0.55, 0.56, 0.58]);
         let material = baked.unwrap_or(&fallback);
-        let factor = material.base_color_factor.map(srgb_to_linear);
+        let [r, g, b, a] = material.base_color_factor;
+        let factor = [srgb_to_linear(r), srgb_to_linear(g), srgb_to_linear(b), a];
         let base_color_texture = material
             .albedo
             .as_ref()

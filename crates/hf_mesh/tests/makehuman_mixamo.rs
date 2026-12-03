@@ -375,3 +375,113 @@ fn sanggul_bun_hijab_rounded_full_ear_coverage_and_braid_work() {
     hijab_low.validate().expect("hijab low poly valid");
     assert!(hijab_low.stats.total_triangles <= MeshDetail::LOW_POLY_MAX_TRIS);
 }
+
+#[test]
+fn eyewear_has_clearance_and_earpieces_across_makehuman_profiles() {
+    use hf_core::{EyewearStyle, MeshDetail};
+    use hf_rig::skeleton::{BONE_HEAD, BONE_LEFT_EYE, BONE_RIGHT_EYE};
+
+    for (style, gender, age, detail) in [
+        (EyewearStyle::Round, Gender::Male, 30.0, MeshDetail::High),
+        (EyewearStyle::White, Gender::Female, 12.0, MeshDetail::LowPoly),
+        (EyewearStyle::Sunglasses, Gender::Male, 75.0, MeshDetail::High),
+    ] {
+        let mut params = HumanParams::default();
+        params.profile.gender = gender;
+        params.profile.age = age;
+        params.profile.mesh_detail = detail;
+        params.wardrobe.accessories = vec![
+            EyewearStyle::Round.id().into(),
+            style.id().into(),
+            "nametag_plate".into(),
+        ];
+        let model = build_human_model(&params).unwrap();
+        let part = |slot| model.submeshes.iter().find(|mesh| mesh.material_slot == slot).unwrap();
+        let frame = part(MaterialSlot::EyewearFrame(style));
+        let lenses = part(MaterialSlot::EyewearLens(style));
+        let eyewear_triangles = frame.triangle_count() + lenses.triangle_count();
+        assert!(eyewear_triangles <= 600, "{style:?}: {eyewear_triangles} tris");
+        if detail == MeshDetail::LowPoly {
+            assert!(model.stats.total_triangles <= MeshDetail::LOW_POLY_MAX_TRIS);
+        }
+        assert_eq!(
+            model.submeshes.iter().filter(|mesh| matches!(mesh.material_slot, MaterialSlot::EyewearFrame(_))).count(),
+            1
+        );
+        assert_eq!(part(MaterialSlot::Accessory).name, "Nametag");
+        let bones = model.skeleton.as_ref().unwrap().rest_positions();
+        let eyes = [bones[BONE_LEFT_EYE], bones[BONE_RIGHT_EYE]];
+        let spacing = (eyes[0].x - eyes[1].x).abs();
+        for eye in eyes {
+            assert!(frame.vertices.iter().any(|vertex| {
+                let [x, y, z] = vertex.position;
+                x * eye.x > 0.0 && x.abs() > eye.x.abs()
+                    && (y - eye.y).abs() < spacing * 0.6 && z < eye.z - spacing
+            }), "earpiece on side {eye:?} for {style:?}");
+        }
+        assert!(lenses.vertices.iter().all(|v| v.position[2] > eyes[0].z.max(eyes[1].z)));
+        for lens in lenses.vertices.chunks_exact(lenses.vertices.len() / 2) {
+            let edge = &lens[1..];
+            let rear_z = edge[0].position[2];
+            let skin = part(MaterialSlot::Skin);
+            for vertex in skin.vertices.iter().filter(|v| v.position[2] >= rear_z) {
+                let p = glam::Vec2::from_slice(&vertex.position);
+                let inside = edge.iter().zip(edge.iter().cycle().skip(1)).all(|(a, b)| {
+                    let a = glam::Vec2::from_slice(&a.position);
+                    let b = glam::Vec2::from_slice(&b.position);
+                    (b - a).perp_dot(p - a) >= 0.0
+                });
+                assert!(!inside, "skin must stay behind the lens for {style:?}");
+            }
+        }
+        assert!(frame.vertices.iter().chain(&lenses.vertices).all(|v| {
+            v.joints[0] == BONE_HEAD as u16 && v.weights[0] == 1.0
+        }));
+    }
+}
+
+#[test]
+fn masks_keep_their_triangle_budget_and_can_be_worn_with_glasses() {
+    use hf_core::{EyewearStyle, MaskStyle, MeshDetail};
+    use hf_rig::skeleton::{BONE_HEAD, BONE_NECK};
+
+    for (gender, age, detail) in [
+        (Gender::Male, 30.0, MeshDetail::High),
+        (Gender::Female, 12.0, MeshDetail::LowPoly),
+    ] {
+        for (style, budget) in [(MaskStyle::Medical, 108), (MaskStyle::Tactical, 192)] {
+            let mut params = HumanParams::default();
+            params.profile.gender = gender;
+            params.profile.age = age;
+            params.profile.mesh_detail = detail;
+            params.wardrobe.accessories = vec![
+                EyewearStyle::Round.id().into(),
+                MaskStyle::Medical.id().into(),
+                style.id().into(),
+            ];
+            let model = build_human_model(&params).unwrap();
+            model.validate().unwrap();
+            let masks: Vec<_> = model.submeshes.iter().filter(|part| {
+                matches!(part.material_slot, MaterialSlot::MaskCloth(_) | MaterialSlot::MaskElastic)
+            }).collect();
+            assert_eq!(
+                masks.iter().map(|part| part.triangle_count()).sum::<usize>(),
+                budget
+            );
+            assert_eq!(masks[0].material_slot, MaterialSlot::MaskCloth(style));
+            assert!(model.submeshes.iter().any(|part| {
+                part.material_slot == MaterialSlot::EyewearFrame(EyewearStyle::Round)
+            }));
+            let cloth = masks[0];
+            assert!(cloth.vertices.iter().any(|v| v.joints[0] == BONE_HEAD as u16 && v.weights[0] == 1.0));
+            if style == MaskStyle::Tactical {
+                assert!(cloth.vertices.iter().any(|v| v.joints[1] == BONE_NECK as u16 && v.weights[1] == 1.0));
+            } else {
+                assert_eq!(masks[1].material_slot, MaterialSlot::MaskElastic);
+            }
+            if detail == MeshDetail::LowPoly {
+                assert!(model.stats.total_triangles <= MeshDetail::LOW_POLY_MAX_TRIS);
+            }
+        }
+    }
+}

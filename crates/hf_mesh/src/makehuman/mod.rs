@@ -5,7 +5,7 @@ use std::f32::consts::{PI, TAU};
 use std::path::PathBuf;
 
 use glam::{Vec2, Vec3};
-use hf_core::{DecalZone, Gender, GeneratorKind, HumanParams, LogoDecal, MeshDetail};
+use hf_core::{DecalZone, EyewearStyle, Gender, GeneratorKind, HumanParams, LogoDecal, MaskStyle, MeshDetail};
 use hf_rig::skeleton::{
     BONE_HEAD, BONE_HEAD_TOP_END, BONE_LEFT_ARM, BONE_LEFT_EYE, BONE_NECK, BONE_RIGHT_ARM,
     BONE_RIGHT_EYE, BONE_SPINE2,
@@ -452,10 +452,48 @@ fn build_with_assets(
     }
 
     // 7. Accessories anchored to exact MakeHuman bones
-    for acc_id in &params.wardrobe.accessories {
+    let accessories = &params.wardrobe.accessories;
+    let eyewear_index = accessories.iter().rposition(|id| EyewearStyle::from_id(id).is_some());
+    let mask_index = accessories.iter().rposition(|id| MaskStyle::from_id(id).is_some());
+    for (index, acc_id) in accessories.iter().enumerate() {
+        let eyewear = EyewearStyle::from_id(acc_id);
+        let mask = MaskStyle::from_id(acc_id);
+        if (eyewear.is_some() && Some(index) != eyewear_index)
+            || (mask.is_some() && Some(index) != mask_index)
+        {
+            continue;
+        }
         let ext_acc = fit_ext(TemplateCategory::Accessory, acc_id);
         if !ext_acc.is_empty() {
             submeshes.extend(ext_acc);
+        } else if let Some(style) = eyewear {
+            let eyes = [bone_positions[BONE_LEFT_EYE], bone_positions[BONE_RIGHT_EYE]];
+            let spacing = (eyes[0].x - eyes[1].x).abs();
+            // Upper ear root and rear helix landmarks in the bundled MakeHuman topology.
+            let ears = [(12024, 12018, 1.0), (5425, 5419, -1.0)].map(|(seat, rear, side)| {
+                crate::eyewear::EarFit {
+                    seat: morphed[seat] + Vec3::X * (side * spacing * 0.022),
+                    behind: morphed[rear] - Vec3::new(side * 0.08, 0.09, 0.115) * spacing,
+                }
+            });
+            let parts = crate::eyewear::build(style, eyes, ears, &submeshes);
+            submeshes.extend(parts);
+        } else if let Some(style) = mask {
+            let fit = crate::mask::Fit {
+                eyes: (bone_positions[BONE_LEFT_EYE] + bone_positions[BONE_RIGHT_EYE]) * 0.5,
+                chin: morphed[5211],
+                neck: bone_positions[BONE_NECK],
+                // Each loop follows the upper helix, rear edge and underside of the lobe.
+                ears: [
+                    (12024, [12014, 12015, 12018, 12030, 12027]),
+                    (5425, [5415, 5416, 5419, 5431, 5428]),
+                ].map(|(root, rim)| crate::mask::Ear {
+                    root: morphed[root],
+                    rim: rim.map(|vertex| morphed[vertex]),
+                }),
+            };
+            let parts = crate::mask::build(style, &fit, &submeshes[0]);
+            submeshes.extend(parts);
         } else if let Some(acc) = build_fitted_accessory(acc_id, &bone_positions) {
             submeshes.push(acc);
         }
@@ -754,7 +792,7 @@ fn fit_proxy_submesh_lod(
 /// submeshes never exceeds `max_tris` (10,000) while preserving eyes, eyebrows, and logo decals.
 fn enforce_low_poly_budget(submeshes: &mut [SubMesh], max_tris: usize) {
     let is_protected = |s: &SubMesh| {
-        matches!(s.material_slot, MaterialSlot::Eyes)
+        matches!(s.material_slot, MaterialSlot::Eyes | MaterialSlot::EyewearFrame(_) | MaterialSlot::EyewearLens(_) | MaterialSlot::MaskCloth(_) | MaterialSlot::MaskElastic)
             || matches!(
                 &s.material_slot,
                 MaterialSlot::Generic(n) if n == "mh_eyebrows" || n.starts_with("decal_")
@@ -2624,40 +2662,6 @@ fn build_fitted_hijab(
 
 fn build_fitted_accessory(id: &str, bones: &[Vec3]) -> Option<SubMesh> {
     match id {
-        "glasses_round" => {
-            let eye_l = bones[hf_rig::skeleton::BONE_LEFT_EYE];
-            let eye_r = bones[hf_rig::skeleton::BONE_RIGHT_EYE];
-            let sep = (eye_l.x - eye_r.x).abs().max(0.05);
-            let r = sep * 0.34;
-            let mut pos = Vec::new();
-            let mut uvs = Vec::new();
-            let mut idx = Vec::new();
-            for eye in [eye_l, eye_r] {
-                let c = eye + Vec3::new(0.0, 0.0, r * 1.15);
-                let base = pos.len() as u32;
-                let segs = 16_usize;
-                for s in 0..=segs {
-                    let a = s as f32 / segs as f32 * TAU;
-                    let dir = Vec3::new(a.cos(), a.sin(), 0.0);
-                    pos.push(c + dir * (r * 0.84));
-                    uvs.push(Vec2::ZERO);
-                    pos.push(c + dir * r);
-                    uvs.push(Vec2::ONE);
-                }
-                for s in 0..segs {
-                    let i0 = base + (s * 2) as u32;
-                    idx.extend_from_slice(&[i0, i0 + 1, i0 + 3, i0, i0 + 3, i0 + 2]);
-                }
-            }
-            Some(build_rigid_submesh(
-                "Glasses",
-                MaterialSlot::Accessory,
-                &pos,
-                &uvs,
-                &idx,
-                BONE_HEAD as u16,
-            ))
-        }
         "nametag_plate" => {
             let chest = bones[BONE_SPINE2];
             let sh = (bones[BONE_LEFT_ARM].x - bones[BONE_RIGHT_ARM].x).abs().max(0.2);
