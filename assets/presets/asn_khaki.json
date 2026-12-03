@@ -1,0 +1,33 @@
+{
+  "id": "asn_khaki",
+  "display_name": "ASN Khaki",
+  "description": "Seragam PDH ASN warna khaki, celana senada, sepatu pantofel, dan peci opsional.",
+  "wardrobe": {
+    "preset_id": "asn_khaki",
+    "top_id": "shirt_short",
+    "top_primary_color": [0.72, 0.66, 0.47],
+    "top_secondary_color": [0.55, 0.50, 0.34],
+    "top_pattern": "solid",
+    "bottom_id": "trousers_formal",
+    "bottom_color": [0.66, 0.60, 0.42],
+    "shoe_id": "formal_loafers",
+    "shoe_color": [0.11, 0.08, 0.06],
+    "hat_id": "peci",
+    "hat_color": [0.04, 0.04, 0.05],
+    "accessories": ["nametag_plate"]
+  },
+  "decal_slots": [
+    {
+      "zone": "chest_left",
+      "label": "Logo Pemda"
+    },
+    {
+      "zone": "chest_right",
+      "label": "Papan Nama"
+    },
+    {
+      "zone": "hat_front",
+      "label": "Lambang Peci"
+    }
+  ]
+}

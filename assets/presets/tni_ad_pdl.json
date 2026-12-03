@@ -1,0 +1,37 @@
+{
+  "id": "tni_ad_pdl",
+  "display_name": "TNI AD PDL",
+  "description": "Seragam loreng camo hijau TNI, celana taktis, boots PDL, baret, dan epaulette.",
+  "wardrobe": {
+    "preset_id": "tni_ad_pdl",
+    "top_id": "tactical_shirt",
+    "top_primary_color": [0.20, 0.27, 0.14],
+    "top_secondary_color": [0.10, 0.14, 0.07],
+    "top_pattern": "camo_military",
+    "bottom_id": "tactical_pants",
+    "bottom_color": [0.17, 0.21, 0.12],
+    "shoe_id": "combat_boots",
+    "shoe_color": [0.08, 0.07, 0.05],
+    "hat_id": "beret_tni",
+    "hat_color": [0.17, 0.26, 0.12],
+    "accessories": ["epaulettes", "belt_tactical"]
+  },
+  "decal_slots": [
+    {
+      "zone": "chest_left",
+      "label": "Lambang Satuan"
+    },
+    {
+      "zone": "sleeve_left",
+      "label": "Patch Lengan Kiri"
+    },
+    {
+      "zone": "sleeve_right",
+      "label": "Patch Lengan Kanan"
+    },
+    {
+      "zone": "hat_front",
+      "label": "Lambang Baret"
+    }
+  ]
+}

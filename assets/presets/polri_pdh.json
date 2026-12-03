@@ -1,0 +1,33 @@
+{
+  "id": "polri_pdh",
+  "display_name": "Polri PDH",
+  "description": "Seragam PDH Polri cokelat keabu-abuan, celana gelap, sepatu dinas, dan topi pet.",
+  "wardrobe": {
+    "preset_id": "polri_pdh",
+    "top_id": "shirt_long",
+    "top_primary_color": [0.36, 0.30, 0.23],
+    "top_secondary_color": [0.25, 0.20, 0.15],
+    "top_pattern": "solid",
+    "bottom_id": "trousers_formal",
+    "bottom_color": [0.16, 0.14, 0.11],
+    "shoe_id": "formal_loafers",
+    "shoe_color": [0.05, 0.05, 0.05],
+    "hat_id": "cap",
+    "hat_color": [0.14, 0.12, 0.10],
+    "accessories": ["nametag_plate", "belt_tactical"]
+  },
+  "decal_slots": [
+    {
+      "zone": "chest_left",
+      "label": "Lambang Polri"
+    },
+    {
+      "zone": "chest_right",
+      "label": "Papan Nama"
+    },
+    {
+      "zone": "sleeve_left",
+      "label": "Patch Satuan"
+    }
+  ]
+}

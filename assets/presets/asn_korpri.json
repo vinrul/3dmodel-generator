@@ -1,0 +1,29 @@
+{
+  "id": "asn_korpri",
+  "display_name": "ASN Korpri",
+  "description": "Baju batik Korpri biru bermotif, celana hitam formal, dan sepatu formal.",
+  "wardrobe": {
+    "preset_id": "asn_korpri",
+    "top_id": "batik_korpri",
+    "top_primary_color": [0.10, 0.26, 0.50],
+    "top_secondary_color": [0.04, 0.10, 0.24],
+    "top_pattern": "batik_korpri",
+    "bottom_id": "trousers_formal",
+    "bottom_color": [0.06, 0.06, 0.08],
+    "shoe_id": "formal_loafers",
+    "shoe_color": [0.04, 0.04, 0.05],
+    "hat_id": "none",
+    "hat_color": [0.04, 0.04, 0.05],
+    "accessories": ["nametag_plate"]
+  },
+  "decal_slots": [
+    {
+      "zone": "chest_left",
+      "label": "Logo Korpri"
+    },
+    {
+      "zone": "sleeve_left",
+      "label": "Patch Korpri"
+    }
+  ]
+}

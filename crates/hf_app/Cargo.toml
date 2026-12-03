@@ -1,0 +1,18 @@
+[package]
+name = "hf_app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "HumanForge Bevy 0.15 desktop application."
+
+[dependencies]
+hf_core = { workspace = true }
+hf_rig = { workspace = true }
+hf_mesh = { workspace = true }
+hf_texture = { workspace = true }
+hf_export = { workspace = true }
+hf_ui = { workspace = true }
+bevy = { workspace = true }
+bevy_egui = { workspace = true }
+image = { workspace = true }
+rfd = { workspace = true }

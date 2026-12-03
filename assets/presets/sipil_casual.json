@@ -1,0 +1,25 @@
+{
+  "id": "sipil_casual",
+  "display_name": "Sipil Casual",
+  "description": "Pakaian sehari-hari untuk pengguna sipil: kaos, jeans, dan sneakers.",
+  "wardrobe": {
+    "preset_id": "sipil_casual",
+    "top_id": "tshirt",
+    "top_primary_color": [0.22, 0.42, 0.68],
+    "top_secondary_color": [0.14, 0.28, 0.48],
+    "top_pattern": "solid",
+    "bottom_id": "jeans",
+    "bottom_color": [0.12, 0.17, 0.28],
+    "shoe_id": "sneakers",
+    "shoe_color": [0.90, 0.91, 0.93],
+    "hat_id": "none",
+    "hat_color": [0.20, 0.20, 0.22],
+    "accessories": []
+  },
+  "decal_slots": [
+    {
+      "zone": "chest_left",
+      "label": "Logo Komunitas"
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+[package]
+name = "hf_export"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "HumanForge native glTF/GLB exporter and Blender headless bridge."
+
+[dependencies]
+hf_core = { workspace = true }
+hf_rig = { workspace = true }
+hf_mesh = { workspace = true }
+hf_texture = { workspace = true }
+gltf-json = { workspace = true }
+glam = { workspace = true }
+image = { workspace = true }
+thiserror = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+gltf = { workspace = true }
+hf_mesh = { workspace = true }

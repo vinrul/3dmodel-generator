@@ -1,0 +1,21 @@
+[package]
+name = "hf_rig"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "HumanForge 66-bone Mixamo humanoid rig, age curves and animation clips."
+autotests = false
+
+[[test]]
+name = "rig_contracts"
+path = "tests/rig_contracts.rs"
+
+[[test]]
+name = "mixamo_animation_clips"
+path = "tests/mixamo_animation_clips.rs"
+
+[dependencies]
+hf_core = { workspace = true }
+glam = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }

@@ -1,0 +1,28 @@
+[package]
+name = "hf_mesh"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "HumanForge MakeHuman-powered 3D human & generator-agnostic mesh engine."
+autotests = false
+
+[[test]]
+name = "makehuman_mixamo"
+path = "tests/makehuman_mixamo.rs"
+
+[[test]]
+name = "human_topology"
+path = "tests/human_topology.rs"
+
+[[test]]
+name = "phase2_anatomy"
+path = "tests/phase2_anatomy.rs"
+
+[dependencies]
+hf_core = { workspace = true }
+hf_rig = { workspace = true }
+glam = { workspace = true }
+gltf = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }

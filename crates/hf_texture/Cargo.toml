@@ -1,0 +1,12 @@
+[package]
+name = "hf_texture"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "HumanForge clothing atlas generation and custom logo decal baking."
+
+[dependencies]
+hf_core = { workspace = true }
+image = { workspace = true }
+tiny-skia = { workspace = true }
+thiserror = { workspace = true }

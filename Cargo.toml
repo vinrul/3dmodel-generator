@@ -1,0 +1,52 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/hf_core",
+    "crates/hf_rig",
+    "crates/hf_mesh",
+    "crates/hf_texture",
+    "crates/hf_export",
+    "crates/hf_ui",
+    "crates/hf_app",
+]
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+license = "MIT"
+
+[workspace.dependencies]
+# Core & Math (glam 0.29 matches Bevy 0.15 internally — ZERO conversion overhead)
+glam = { version = "0.29", features = ["serde"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+bitflags = "2.6"
+base64 = "0.22"
+
+# Mesh, Texture & Export
+gltf = { version = "1.4", default-features = false, features = ["utils", "names"] }
+gltf-json = { version = "1.4", features = ["names"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+tiny-skia = "0.11"
+
+# UI & Desktop Engine (Verified compatible matrix: Bevy 0.15 <-> bevy_egui 0.33 <-> egui 0.31)
+egui = "0.31"
+bevy = { version = "0.15", default-features = true }
+bevy_egui = "0.33"
+rfd = "0.15"
+
+# Workspace Crates
+hf_core = { path = "crates/hf_core" }
+hf_rig = { path = "crates/hf_rig" }
+hf_mesh = { path = "crates/hf_mesh" }
+hf_texture = { path = "crates/hf_texture" }
+hf_export = { path = "crates/hf_export" }
+hf_ui = { path = "crates/hf_ui" }
+
+# Fast & smooth dev performance on Windows (critical for Bevy 3D viewport & CPU texture baking)
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
