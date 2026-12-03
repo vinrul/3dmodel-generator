@@ -96,7 +96,7 @@ fn hair_style(style: &str) -> HairStyle {
             side_bias: 0.0,
             special: Special::None,
         },
-        "curly_keriting" => HairStyle {
+        "braid" | "curly_keriting" => HairStyle {
             cap_offset: 0.0075,
             strand_count: 23,
             segments: 8,

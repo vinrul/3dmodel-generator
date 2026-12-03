@@ -97,7 +97,7 @@ pub const HAIR_STYLES: &[CatalogItem] = &[
     CatalogItem { id: "straight_short", label: "Lurus Pendek" },
     CatalogItem { id: "straight_long_gondrong", label: "Gondrong" },
     CatalogItem { id: "wavy_ikal", label: "Ikal" },
-    CatalogItem { id: "curly_keriting", label: "Keriting" },
+    CatalogItem { id: "braid", label: "Braid" },
     CatalogItem { id: "curly_afro", label: "Afro" },
     CatalogItem { id: "bob", label: "Bob" },
     CatalogItem { id: "ponytail", label: "Ponytail" },

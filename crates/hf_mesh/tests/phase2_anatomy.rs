@@ -24,7 +24,7 @@ const HAIR_STYLES: [&str; 13] = [
     "straight_short",
     "straight_long_gondrong",
     "wavy_ikal",
-    "curly_keriting",
+    "braid",
     "curly_afro",
     "bob",
     "ponytail",

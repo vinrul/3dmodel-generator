@@ -1,13 +1,14 @@
 pub mod assets;
 mod morphs;
 
-use std::f32::consts::TAU;
+use std::f32::consts::{PI, TAU};
 use std::path::PathBuf;
 
 use glam::{Vec2, Vec3};
 use hf_core::{DecalZone, Gender, GeneratorKind, HumanParams, LogoDecal, MeshDetail};
 use hf_rig::skeleton::{
-    BONE_HEAD, BONE_HEAD_TOP_END, BONE_LEFT_ARM, BONE_RIGHT_ARM, BONE_SPINE2,
+    BONE_HEAD, BONE_HEAD_TOP_END, BONE_LEFT_ARM, BONE_LEFT_EYE, BONE_NECK, BONE_RIGHT_ARM,
+    BONE_RIGHT_EYE, BONE_SPINE2,
 };
 use hf_rig::{
     build_skeleton_from_points, builtin_animation_clips, evaluate_age_profile, SkeletonData,
@@ -75,12 +76,12 @@ pub fn hair_proxy_id(style_preset: &str) -> Option<&'static str> {
         "side_part" => Some("hair_short01"),
         "straight_short" => Some("hair_short03"),
         "straight_long_gondrong" => Some("hair_long01"),
-        "wavy_ikal" => Some("hair_braid01"),
-        "curly_keriting" => Some("hair_bob02"),
+        "wavy_ikal" => Some("hair_bob02"),
+        "braid" | "curly_keriting" => Some("hair_braid01"),
         "curly_afro" => Some("hair_afro01"),
         "bob" => Some("hair_bob01"),
         "ponytail" => Some("hair_ponytail01"),
-        "bun" => Some("hair_bob02"),
+        "bun" | "sanggul" | "sangul" => Some("hair_ponytail01"),
         _ => Some("hair_short02"),
     }
 }
@@ -307,17 +308,64 @@ fn build_with_assets(
         submeshes.push(eb_mesh);
     }
 
-    // 4. MakeHuman Hair (or Hijab / external GLB)
+    // Pre-build TopCloth submesh when hijab is active so the hijab shawl can conform
+    // smoothly onto the exact chest, back, and shoulder surface of the worn garment.
+    let fitted_top_submesh: Option<SubMesh> = if ext_top.is_empty() {
+        top_proxy.map(|top| {
+            fit_proxy_submesh_lod(
+                assets,
+                top,
+                "TopCloth",
+                MaterialSlot::TopCloth,
+                &morphed,
+                None,
+                lod(1_800),
+            )
+        })
+    } else {
+        None
+    };
+
+    // 4. MakeHuman Hair (or sculpted Sanggul Bun / Hijab / external GLB)
+    let hair_vol = params.hair.hair_volume.clamp(0.5, 1.5);
+    let hair_len = params.hair.hair_length.clamp(0.5, 1.5);
     if !ext_hair.is_empty() {
         submeshes.extend(ext_hair);
     } else if params.hair.style_preset == "hijab" {
-        submeshes.push(build_fitted_hijab(&bone_positions));
+        let mut garment_pts: Vec<Vec3> = Vec::new();
+        if !ext_top.is_empty() {
+            for sm in &ext_top {
+                garment_pts.extend(sm.vertices.iter().map(|v| Vec3::from_array(v.position)));
+            }
+        } else if let Some(ref top_sm) = fitted_top_submesh {
+            garment_pts.extend(top_sm.vertices.iter().map(|v| Vec3::from_array(v.position)));
+        }
+        let mut hijab =
+            build_fitted_hijab(&morphed, &garment_pts, &bone_positions, hair_vol, hair_len);
+        if low_poly && hijab.triangle_count() > 1_400 {
+            decimate_submesh(&mut hijab, 1_400);
+        }
+        submeshes.push(hijab);
+    } else if matches!(
+        params.hair.style_preset.as_str(),
+        "bun" | "sanggul" | "sangul"
+    ) {
+        if let Some(mut bun) = build_fitted_bun(
+            assets,
+            &morphed,
+            &bone_positions,
+            hair_vol,
+            hair_len,
+        ) {
+            if low_poly && bun.triangle_count() > 1_600 {
+                decimate_submesh(&mut bun, 1_600);
+            }
+            submeshes.push(bun);
+        }
     } else if let Some(pid) = hair_proxy_id(&params.hair.style_preset) {
         if let Some(hair) = assets.proxies.get(pid) {
             let head_pivot = bone_positions[BONE_HEAD];
-            let vol = params.hair.hair_volume.clamp(0.5, 1.5);
-            let len = params.hair.hair_length.clamp(0.5, 1.5);
-            submeshes.push(fit_proxy_submesh_lod(
+            let mut hair_mesh = fit_proxy_submesh_lod(
                 assets,
                 hair,
                 "Hair",
@@ -325,11 +373,15 @@ fn build_with_assets(
                 &morphed,
                 Some(HairScale {
                     pivot: head_pivot,
-                    volume: vol,
-                    length: len,
+                    volume: hair_vol,
+                    length: hair_len,
                 }),
                 lod(1_600),
-            ));
+            );
+            if params.hair.style_preset == "wavy_ikal" {
+                apply_wavy_hair_deformation(&mut hair_mesh, &bone_positions);
+            }
+            submeshes.push(hair_mesh);
         }
     }
 
@@ -346,16 +398,8 @@ fn build_with_assets(
     // 5. MakeHuman Wardrobe: Top, Bottom, Shoes
     if !ext_top.is_empty() {
         submeshes.extend(ext_top);
-    } else if let Some(top) = top_proxy {
-        submeshes.push(fit_proxy_submesh_lod(
-            assets,
-            top,
-            "TopCloth",
-            MaterialSlot::TopCloth,
-            &morphed,
-            None,
-            lod(1_800),
-        ));
+    } else if let Some(top_sm) = fitted_top_submesh {
+        submeshes.push(top_sm);
     }
 
     if !ext_bottom.is_empty() {
@@ -1384,63 +1428,1198 @@ fn build_fitted_hat(hat_id: &str, bones: &[Vec3]) -> Option<SubMesh> {
     ))
 }
 
-fn build_fitted_hijab(bones: &[Vec3]) -> SubMesh {
+struct HeadLandmarks {
+    head: Vec3,
+    neck: Vec3,
+    chest: Vec3,
+    head_h: f32,
+    eye_y: f32,
+    crown_y: f32,
+    chin_y: f32,
+    chin_z: f32,
+    skull_min_z: f32,
+    skull_center_y: f32,
+    skull_center_z: f32,
+    skull_ry: f32,
+    skull_rz: f32,
+    skull_side_x: f32,
+    ear_max_x: f32,
+    shoulder_half_x: f32,
+}
+
+fn measure_head_landmarks(morphed: &[Vec3], bones: &[Vec3]) -> HeadLandmarks {
     let head = bones[BONE_HEAD];
     let top = bones[BONE_HEAD_TOP_END];
+    let neck = bones[BONE_NECK];
     let chest = bones[BONE_SPINE2];
-    let head_h = (top.y - head.y).max(0.14);
-    let r = head_h * 0.48;
-    let center = Vec3::new(head.x, head.y + head_h * 0.42, head.z - r * 0.04);
+    let head_h = (top.y - head.y).max(0.08);
+    let eye_y = 0.5 * (bones[BONE_LEFT_EYE].y + bones[BONE_RIGHT_EYE].y);
+    let shoulder_half_x = ((bones[BONE_LEFT_ARM].x - bones[BONE_RIGHT_ARM].x).abs() * 0.5)
+        .max(head_h * 1.05);
 
-    let rings = [
-        (chest.y - center.y + 0.04, r * 1.55, r * 1.30),
-        (head.y - center.y - head_h * 0.08, r * 1.18, r * 1.16),
-        (head.y - center.y + head_h * 0.25, r * 1.06, r * 1.12),
-        (top.y - center.y - head_h * 0.04, r * 0.92, r * 0.98),
-        (top.y - center.y + head_h * 0.05, 0.002, 0.002),
-    ];
+    let mut crown_y = top.y + head_h * 0.05;
+    let mut skull_min_z = f32::INFINITY;
+    let mut forehead_max_z = f32::NEG_INFINITY;
+    let mut ear_max_x = head_h * 0.62;
+    let mut skull_side_x = head_h * 0.56;
+    let mut chin_y = f32::INFINITY;
+    let mut chin_z = head.z + head_h * 0.90;
 
-    let segs = 20_usize;
-    let mut positions = Vec::new();
-    let mut uvs = Vec::new();
-    let mut indices = Vec::new();
-    for (ri, &(dy, rx, rz)) in rings.iter().enumerate() {
-        let v = ri as f32 / (rings.len() - 1) as f32;
+    for &p in morphed {
+        let ax = (p.x - head.x).abs();
+        if p.y >= neck.y - head_h * 0.20 && ax < head_h * 1.45 {
+            if p.y > crown_y {
+                crown_y = p.y;
+            }
+            if p.y >= neck.y + head_h * 0.20 {
+                if p.z < skull_min_z {
+                    skull_min_z = p.z;
+                }
+                if ax > ear_max_x {
+                    ear_max_x = ax;
+                }
+            }
+            if p.y >= eye_y + head_h * 0.16 && ax > skull_side_x {
+                skull_side_x = ax;
+            }
+            if p.y >= eye_y + head_h * 0.22 && ax < head_h * 0.35 && p.z > forehead_max_z {
+                forehead_max_z = p.z;
+            }
+            if p.y >= neck.y - head_h * 0.15
+                && p.y <= eye_y - head_h * 0.35
+                && p.z > head.z + head_h * 0.50
+                && ax < head_h * 0.24
+                && p.y < chin_y
+            {
+                chin_y = p.y;
+                chin_z = p.z;
+            }
+        }
+    }
+
+    if !skull_min_z.is_finite() {
+        skull_min_z = head.z - head_h * 0.48;
+    }
+    if !forehead_max_z.is_finite() {
+        forehead_max_z = head.z + head_h * 0.95;
+    }
+    if !chin_y.is_finite() {
+        chin_y = head.y - head_h * 0.58;
+    }
+
+    let skull_center_z = 0.5 * (skull_min_z + forehead_max_z);
+    let skull_rz = (0.5 * (forehead_max_z - skull_min_z)).max(head_h * 0.55);
+    let skull_center_y = 0.5 * (chin_y + crown_y) + head_h * 0.10;
+    let skull_ry = (crown_y - skull_center_y).max(head_h * 0.55);
+
+    HeadLandmarks {
+        head,
+        neck,
+        chest,
+        head_h,
+        eye_y,
+        crown_y,
+        chin_y,
+        chin_z,
+        skull_min_z,
+        skull_center_y,
+        skull_center_z,
+        skull_ry,
+        skull_rz,
+        skull_side_x,
+        ear_max_x,
+        shoulder_half_x,
+    }
+}
+
+/// Applies natural S-wave ripples along the hanging mid-to-lower strands of `wavy_ikal` hair
+/// while keeping the scalp crown flush with the head.
+fn apply_wavy_hair_deformation(hair_mesh: &mut SubMesh, bones: &[Vec3]) {
+    if hair_mesh.vertices.is_empty() {
+        return;
+    }
+    let head = bones[BONE_HEAD];
+    let top = bones[BONE_HEAD_TOP_END];
+    let head_h = (top.y - head.y).max(0.10);
+    let wave_start_y = head.y + head_h * 0.42;
+    let scale = head_h / 0.1429;
+
+    for v in &mut hair_mesh.vertices {
+        let p = Vec3::from_array(v.position);
+        let drop = (wave_start_y - p.y).max(0.0);
+        if drop <= 1.0e-4 {
+            continue;
+        }
+        let fade = (drop / (head_h * 0.55)).clamp(0.0, 1.0);
+        let fade = fade * fade * (3.0 - 2.0 * fade);
+        let dx = p.x - head.x;
+        let dz = p.z - (head.z + head_h * 0.25);
+        let angle = dx.atan2(dz);
+        let radial = Vec3::new(dx, 0.0, dz).normalize_or_zero();
+        let tangent = Vec3::new(-radial.z, 0.0, radial.x);
+        let freq = 26.0 / scale.max(0.4);
+        let wave_r = (drop * freq + angle * 2.0).sin() * 0.0085 * scale * fade;
+        let wave_t = (drop * freq * 0.85 + angle * 3.0).cos() * 0.0055 * scale * fade;
+        let shifted = p + radial * wave_r + tangent * wave_t;
+        v.position = shifted.to_array();
+    }
+    recompute_submesh_normals(hair_mesh);
+}
+
+fn recompute_submesh_normals(mesh: &mut SubMesh) {
+    let mut normals = vec![Vec3::ZERO; mesh.vertices.len()];
+    for tri in mesh.indices.as_chunks::<3>().0 {
+        let a = tri[0] as usize;
+        let b = tri[1] as usize;
+        let c = tri[2] as usize;
+        if a >= mesh.vertices.len() || b >= mesh.vertices.len() || c >= mesh.vertices.len() {
+            continue;
+        }
+        let pa = Vec3::from_array(mesh.vertices[a].position);
+        let pb = Vec3::from_array(mesh.vertices[b].position);
+        let pc = Vec3::from_array(mesh.vertices[c].position);
+        let n = (pb - pa).cross(pc - pa);
+        normals[a] += n;
+        normals[b] += n;
+        normals[c] += n;
+    }
+    for (v, n) in mesh.vertices.iter_mut().zip(normals) {
+        v.normal = n.try_normalize().unwrap_or(Vec3::Y).to_array();
+    }
+}
+
+/// Builds a sleek pulled-back Sanggul (high-back donut bun with a 3-strand braided ring
+/// around its base) using the MakeHuman pulled-back ponytail scalp cap + sculpted 3D donut
+/// torus and interwoven braided base ring sharing `hair_ponytail01.png`.
+fn build_fitted_bun(
+    assets: &MakeHumanAssets,
+    morphed: &[Vec3],
+    bones: &[Vec3],
+    volume: f32,
+    length: f32,
+) -> Option<SubMesh> {
+    let proxy = assets.proxies.get("hair_ponytail01")?;
+    let lm = measure_head_landmarks(morphed, bones);
+    let s = lm.head_h / 0.1429;
+    let bun_mul = (0.78 + 0.22 * volume) * (0.88 + 0.12 * length);
+
+    // 1. Separate pulled-back scalp cap components from the hanging ponytail tail on canonical base
+    let base_bone = |idx: usize| -> Vec3 {
+        let vlist = &assets.bone_head_verts[idx];
+        if vlist.is_empty() {
+            return Vec3::ZERO;
+        }
+        let sum: Vec3 = vlist.iter().map(|&vi| assets.base_verts[vi as usize]).sum();
+        sum / vlist.len() as f32
+    };
+    let base_head = base_bone(BONE_HEAD);
+    let base_top = base_bone(BONE_HEAD_TOP_END);
+    let base_h = (base_top.y - base_head.y).max(0.10);
+
+    let base_proxy_pos = fit_proxy_positions(proxy, &assets.base_verts, None);
+    let n = base_proxy_pos.len();
+    let mut uf_parent: Vec<usize> = (0..n).collect();
+    let find = |parents: &mut [usize], mut a: usize| -> usize {
+        while parents[a] != a {
+            parents[a] = parents[parents[a]];
+            a = parents[a];
+        }
+        a
+    };
+    for &q in &proxy.quad_verts {
+        let r0 = find(&mut uf_parent, q[0] as usize);
+        for &c in &q[1..] {
+            let rc = find(&mut uf_parent, c as usize);
+            if rc != r0 {
+                uf_parent[rc] = r0;
+            }
+        }
+    }
+    let mut comp_min_y = vec![f32::INFINITY; n];
+    let mut comp_max_z = vec![f32::NEG_INFINITY; n];
+    for (i, &p) in base_proxy_pos.iter().enumerate() {
+        let r = find(&mut uf_parent, i);
+        if p.y < comp_min_y[r] {
+            comp_min_y[r] = p.y;
+        }
+        if p.z > comp_max_z[r] {
+            comp_max_z[r] = p.z;
+        }
+    }
+
+    // Fit scalp cap onto morphed head with subtle scalp volume scaling
+    let mut positions = fit_proxy_positions(
+        proxy,
+        morphed,
+        Some(&HairScale {
+            pivot: lm.head,
+            volume: 1.0 + (volume - 1.0) * 0.45,
+            length: 1.0,
+        }),
+    );
+
+    // Anchor donut bun on the upper-back of the skull (tilted ~30 deg upward from horizontal)
+    let bun_axis = Vec3::new(0.0, 0.50, -0.866).normalize();
+    let u_dir = Vec3::NEG_X;
+    let v_raw = bun_axis.cross(Vec3::X).normalize();
+    let v_dir = if u_dir.cross(v_raw).dot(bun_axis) >= 0.0 {
+        v_raw
+    } else {
+        -v_raw
+    };
+    let skull_c = Vec3::new(lm.head.x, lm.skull_center_y, lm.skull_center_z);
+    // Seat deeply against the actual curved back-of-skull surface so there is zero air gap
+    let exit = skull_c
+        + Vec3::new(0.0, lm.skull_ry * bun_axis.y, lm.skull_rz * bun_axis.z)
+        - bun_axis * (0.011 * s);
+
+    // Tuck only the extreme rear ponytail knot tip cleanly outside skull skin, inside the bun
+    let tuck_z = lm.skull_min_z - 0.005 * s;
+    for p in &mut positions {
+        if p.z < tuck_z {
+            p.z = tuck_z;
+        }
+    }
+
+    let mut vert_normals = vec![Vec3::ZERO; n];
+    let mut kept_quads = Vec::with_capacity(proxy.quad_verts.len() / 2);
+    for (q_idx, &q) in proxy.quad_verts.iter().enumerate() {
+        let r = find(&mut uf_parent, q[0] as usize);
+        if comp_max_z[r] > base_head.z - 0.025 && comp_min_y[r] > base_head.y - base_h * 0.45 {
+            accumulate_quad_normals(&positions, q, &mut vert_normals);
+            kept_quads.push(q_idx);
+        }
+    }
+    for vn in &mut vert_normals {
+        *vn = vn.try_normalize().unwrap_or(Vec3::Y);
+    }
+
+    let mut remap = vec![u32::MAX; proxy.out_vert_src.len()];
+    let mut vertices = Vec::with_capacity(proxy.out_vert_src.len() / 2 + 1_800);
+    let mut indices = Vec::with_capacity(kept_quads.len() * 6 + 6_000);
+    for q_idx in kept_quads {
+        let q_out = proxy.quad_out_idx[q_idx];
+        let mut mapped = [0_u32; 4];
+        for c in 0..4 {
+            let oi = q_out[c] as usize;
+            if remap[oi] == u32::MAX {
+                let id = vertices.len() as u32;
+                remap[oi] = id;
+                let vi = proxy.out_vert_src[oi] as usize;
+                vertices.push(Vertex {
+                    position: positions[vi].to_array(),
+                    normal: vert_normals[vi].to_array(),
+                    uv: proxy.out_uvs[oi],
+                    joints: proxy.out_joints[oi],
+                    weights: proxy.out_weights[oi],
+                });
+            }
+            mapped[c] = remap[oi];
+        }
+        push_quad_tris(&mut indices, mapped);
+    }
+
+    // Close the tiny native ponytail-exit gap on the back of hair_ponytail01's scalp cap
+    // by adding a subtle conforming rear hair patch behind the skull under the bun base.
+    {
+        let patch_rows = 4_usize;
+        let patch_cols = 6_usize;
+        let mut p_pos = Vec::with_capacity((patch_rows + 1) * (patch_cols + 1));
+        let mut p_uv = Vec::with_capacity((patch_rows + 1) * (patch_cols + 1));
+        let mut p_idx = Vec::with_capacity(patch_rows * patch_cols * 6);
+        for ri in 0..=patch_rows {
+            let tv = ri as f32 / patch_rows as f32;
+            let elev = (-0.08 + 0.48 * tv) * PI * 0.5;
+            let r_pad = (0.0005 + 0.0035 * tv) * s;
+            for ci in 0..=patch_cols {
+                let tu = ci as f32 / patch_cols as f32;
+                let az = (tu - 0.5) * 0.44;
+                let nx = az.sin() * elev.cos();
+                let ny = elev.sin();
+                let nz = -az.cos() * elev.cos();
+                let pt = skull_c
+                    + Vec3::new(
+                        nx * (lm.skull_side_x + r_pad),
+                        ny * (lm.skull_ry + r_pad),
+                        nz * (lm.skull_rz + r_pad),
+                    );
+                p_pos.push(pt);
+                p_uv.push(Vec2::new(0.20 + 0.12 * tu, 0.25 + 0.10 * tv));
+            }
+        }
+        let c_stride = patch_cols + 1;
+        for ri in 0..patch_rows {
+            for ci in 0..patch_cols {
+                let a = (ri * c_stride + ci) as u32;
+                let b = a + 1;
+                let c = ((ri + 1) * c_stride + ci + 1) as u32;
+                let d = ((ri + 1) * c_stride + ci) as u32;
+                p_idx.extend_from_slice(&[a, d, c, a, c, b]);
+            }
+        }
+        append_rigid_part(
+            &mut vertices,
+            &mut indices,
+            &p_pos,
+            &p_uv,
+            &p_idx,
+            BONE_HEAD as u16,
+        );
+    }
+
+    // 2. Sculpted Plump Donut Bun (Torus with deep wrapped dimple & silky radial strand texture)
+    let head_bone = BONE_HEAD as u16;
+    let donut_c = exit + bun_axis * (0.021 * s * bun_mul);
+    let r_maj = 0.030 * s * bun_mul;
+    let r_rad = 0.027 * s * bun_mul;
+    let r_ax = 0.031 * s * bun_mul;
+    let u_segs = 32_usize;
+    let v_segs = 22_usize;
+
+    let mut bun_pos = Vec::with_capacity((u_segs + 1) * (v_segs + 1) + 2);
+    let mut bun_uv = Vec::with_capacity((u_segs + 1) * (v_segs + 1) + 2);
+    let mut bun_idx = Vec::with_capacity(u_segs * v_segs * 6 + u_segs * 6);
+
+    for ui in 0..=u_segs {
+        let tu = ui as f32 / u_segs as f32;
+        let theta = tu * TAU;
+        let radial = u_dir * theta.cos() + v_dir * theta.sin();
+        for vi in 0..=v_segs {
+            let tv = vi as f32 / v_segs as f32;
+            let phi = tv * TAU;
+            let groove = 1.0
+                + 0.022 * (14.0 * theta + 0.35 * phi.sin()).sin()
+                + 0.012 * (26.0 * theta).cos();
+            let local_r = (r_maj + r_rad * phi.cos() * groove).max(0.0025 * s * bun_mul);
+            let ax_flatten = if phi.sin() < 0.0 { 0.84 } else { 1.0 };
+            let local_w = r_ax * phi.sin() * ax_flatten * groove;
+            let pos = donut_c + radial * local_r + bun_axis * local_w;
+            bun_pos.push(pos);
+            // Sample opaque silky combed hair patch of hair_ponytail01.png (u in 0.16..0.34, v in 0.22..0.38)
+            let tex_u = 0.17 + 0.16 * (0.5 + 0.5 * phi.cos());
+            let tex_v = 0.23 + 0.14 * (0.5 + 0.5 * (theta * 2.0).sin());
+            bun_uv.push(Vec2::new(tex_u, tex_v));
+        }
+    }
+    let v_stride = v_segs + 1;
+    for ui in 0..u_segs {
+        for vi in 0..v_segs {
+            let a = (ui * v_stride + vi) as u32;
+            let b = ((ui + 1) * v_stride + vi) as u32;
+            let c = ((ui + 1) * v_stride + vi + 1) as u32;
+            let d = (ui * v_stride + vi + 1) as u32;
+            bun_idx.extend_from_slice(&[a, b, c, a, c, d]);
+        }
+    }
+    // Close inner central dimple so there is zero pinhole gap in the donut center
+    let dimple_center_idx = bun_pos.len() as u32;
+    bun_pos.push(donut_c - bun_axis * (0.004 * s * bun_mul));
+    bun_uv.push(Vec2::new(0.26, 0.30));
+    let inner_vi = v_segs / 2;
+    for ui in 0..u_segs {
+        let a = (ui * v_stride + inner_vi) as u32;
+        let b = ((ui + 1) * v_stride + inner_vi) as u32;
+        bun_idx.extend_from_slice(&[dimple_center_idx, a, b]);
+    }
+
+    append_rigid_part(
+        &mut vertices,
+        &mut indices,
+        &bun_pos,
+        &bun_uv,
+        &bun_idx,
+        head_bone,
+    );
+
+    // 3. Three-Strand Interwoven Braided Collar Ring nestled tightly between the skull & donut bun
+    let braid_c = exit + bun_axis * (0.003 * s * bun_mul);
+    let r_ring = 0.046 * s * bun_mul;
+    let cycles = 11.0_f32;
+    let steps = 66_usize;
+    let tube_segs = 7_usize;
+    let amp_r = 0.0056 * s * bun_mul;
+    let amp_ax = 0.0072 * s * bun_mul;
+    let tube_r_rad = 0.0086 * s * bun_mul;
+    let tube_r_ax = 0.0076 * s * bun_mul;
+
+    for strand in 0..3_usize {
+        let ph = strand as f32 * (TAU / 3.0);
+        let mut centers = Vec::with_capacity(steps + 1);
+        let mut radials = Vec::with_capacity(steps + 1);
+        for si in 0..=steps {
+            let theta = si as f32 / steps as f32 * TAU;
+            let radial = u_dir * theta.cos() + v_dir * theta.sin();
+            let off_r = amp_r * (cycles * theta + ph).sin();
+            let off_ax = amp_ax * (2.0 * cycles * theta + 2.0 * ph).cos();
+            // Curve the braid ring slightly inward along the skull contour for a flush wrap
+            let skull_hug = -0.0045 * s * bun_mul;
+            centers.push(braid_c + radial * (r_ring + off_r) + bun_axis * (off_ax + skull_hug));
+            radials.push(radial);
+        }
+
+        let mut s_pos = Vec::with_capacity((steps + 1) * (tube_segs + 1));
+        let mut s_uv = Vec::with_capacity((steps + 1) * (tube_segs + 1));
+        let mut s_idx = Vec::with_capacity(steps * tube_segs * 6);
+
+        for si in 0..=steps {
+            let prev = centers[if si == 0 { steps - 1 } else { si - 1 }];
+            let next = centers[if si == steps { 1 } else { si + 1 }];
+            let t_hat = (next - prev).try_normalize().unwrap_or(v_dir);
+            let n_raw = radials[si] - t_hat * radials[si].dot(t_hat);
+            let n_hat = n_raw.try_normalize().unwrap_or(radials[si]);
+            // b_hat = n_hat x t_hat guarantees t_hat x b_hat == +n_hat (outward normal)
+            let b_hat = n_hat.cross(t_hat).try_normalize().unwrap_or(bun_axis);
+            let c = centers[si];
+            let tv = 0.24 + 0.12 * ((si as f32 / steps as f32 * 4.0 * PI).sin() * 0.5 + 0.5);
+            for pi in 0..=tube_segs {
+                let psi = pi as f32 / tube_segs as f32 * TAU;
+                let offset =
+                    n_hat * (psi.cos() * tube_r_rad) + b_hat * (psi.sin() * tube_r_ax);
+                s_pos.push(c + offset);
+                let tu = 0.23 + 0.11 * (0.5 + 0.5 * psi.cos());
+                s_uv.push(Vec2::new(tu, tv));
+            }
+        }
+        let p_stride = tube_segs + 1;
+        for si in 0..steps {
+            for pi in 0..tube_segs {
+                let a = (si * p_stride + pi) as u32;
+                let b = ((si + 1) * p_stride + pi) as u32;
+                let c = ((si + 1) * p_stride + pi + 1) as u32;
+                let d = (si * p_stride + pi + 1) as u32;
+                s_idx.extend_from_slice(&[a, b, c, a, c, d]);
+            }
+        }
+        append_rigid_part(
+            &mut vertices,
+            &mut indices,
+            &s_pos,
+            &s_uv,
+            &s_idx,
+            head_bone,
+        );
+    }
+
+    Some(SubMesh {
+        name: "Hair".to_owned(),
+        material_slot: MaterialSlot::Hair,
+        vertices,
+        indices,
+    })
+}
+
+fn append_rigid_part(
+    dst_verts: &mut Vec<Vertex>,
+    dst_indices: &mut Vec<u32>,
+    positions: &[Vec3],
+    uvs: &[Vec2],
+    indices: &[u32],
+    bone: u16,
+) {
+    let base = dst_verts.len() as u32;
+    let mut normals = vec![Vec3::ZERO; positions.len()];
+    for tri in indices.as_chunks::<3>().0 {
+        let a = tri[0] as usize;
+        let b = tri[1] as usize;
+        let c = tri[2] as usize;
+        let n = (positions[b] - positions[a]).cross(positions[c] - positions[a]);
+        normals[a] += n;
+        normals[b] += n;
+        normals[c] += n;
+    }
+    for (i, p) in positions.iter().enumerate() {
+        dst_verts.push(Vertex {
+            position: p.to_array(),
+            normal: normals[i].try_normalize().unwrap_or(Vec3::Y).to_array(),
+            uv: uvs.get(i).copied().unwrap_or(Vec2::ZERO).to_array(),
+            joints: [bone, 0, 0, 0],
+            weights: [1.0, 0.0, 0.0, 0.0],
+        });
+    }
+    dst_indices.extend(indices.iter().map(|&idx| base + idx));
+}
+
+/// Builds a sleek, surface-conforming Indonesian instant/bergo hijab:
+/// - Smooth, close-fitting rounded cranium dome covering 100% of scalp hair & both ears
+/// - Face-hugging arched/oval opening seated directly onto the morphed forehead, cheeks,
+///   jawline, and under-chin contour (no floating hollow gap)
+/// - Flowing front & back U-shaped drape that conforms naturally onto the actual chest,
+///   back, and shoulder surface of the worn top garment (or body when shirtless).
+fn build_fitted_hijab(
+    morphed: &[Vec3],
+    garment_pts: &[Vec3],
+    bones: &[Vec3],
+    volume: f32,
+    length: f32,
+) -> SubMesh {
+    let lm = measure_head_landmarks(morphed, bones);
+    let s = lm.head_h / 0.1429;
+    let vol_mul = 0.96 + 0.08 * volume.clamp(0.5, 1.5);
+    let len_mul = length.clamp(0.5, 1.5);
+
+    // 1. Sleek, close-fitting rounded cranium dome (covers 100% of hair & ears without hood bulk)
+    let dome_cy = lm.eye_y + lm.head_h * 0.08;
+    let dome_cz = lm.skull_center_z;
+    let crown_rx = (lm.skull_side_x + 0.008 * s) * vol_mul;
+    let ear_rx = (lm.ear_max_x + 0.009 * s).max(crown_rx + 0.004 * s) * vol_mul;
+    let dome_rz = (lm.skull_rz + 0.008 * s) * vol_mul;
+    let dome_ry = (lm.crown_y - dome_cy + 0.011 * s) * vol_mul;
+
+    // 2. Face-hugging arched oval opening (forehead below hairline, cheeks inside ears, tight under chin)
+    let face_top_y = lm.eye_y + (lm.crown_y - lm.eye_y) * 0.54;
+    let face_bot_y = lm.chin_y - 0.002 * s;
+    let face_cy = 0.5 * (face_top_y + face_bot_y);
+    let face_ry = (0.5 * (face_top_y - face_bot_y)).max(lm.head_h * 0.35);
+    let face_rx = (lm.skull_side_x * 0.80).clamp(lm.head_h * 0.40, lm.head_h * 0.49);
+
+    let face_rx_at = |oy: f32| -> f32 {
+        let top_taper = if oy > 0.0 {
+            1.0 - 0.14 * oy * oy
+        } else {
+            1.0 - 0.08 * oy * oy
+        };
+        face_rx * top_taper.max(0.76)
+    };
+
+    // Vertical layout from bottom curved U-hem (ri = 0) up to exact rounded crown apex (ri = rows)
+    let drape_rows = 20_usize; // 0..=20: chest/back conforming drape from ear level down to curved U-hem
+    let dome_rows = 16_usize;  // 20..=36: 16 smooth spherical latitude rings up to crown apex
+    let rows = drape_rows + dome_rows;
+    let segs = 60_usize;
+
+    let phi_max = PI * 0.50;
+    let y_dome_base = dome_cy + dome_ry * phi_max.cos();
+    let shoulder_y = 0.5 * (bones[BONE_LEFT_ARM].y + bones[BONE_RIGHT_ARM].y);
+    // Keep side shoulder arch cleanly over the top shoulder cap (fits both A-pose and T-pose arms!)
+    let y_hem_side = (shoulder_y + 0.034 * s).min(lm.neck.y - 0.010 * s);
+    let chest_span = (lm.neck.y - lm.chest.y).max(0.24 * s);
+    let y_hem_front = lm.neck.y - chest_span * (0.78 + 0.36 * len_mul);
+    let y_hem_back = lm.neck.y - chest_span * (0.70 + 0.32 * len_mul);
+
+    // 3. Exact face surface lookup (from morphed head vertices) so the face rim & cheek collar
+    //    literally cling to the actual forehead, cheeks, jawline, and under-chin with ZERO gap!
+    let face_pts: Vec<Vec3> = morphed
+        .iter()
+        .copied()
+        .filter(|p| {
+            p.y >= lm.chin_y - 0.028 * s
+                && p.y <= lm.crown_y + 0.01 * s
+                && (p.x - lm.head.x).abs() < lm.ear_max_x + 0.02 * s
+                && p.z > dome_cz - 0.015 * s
+        })
+        .collect();
+
+    let query_face_z = |qx: f32, qy: f32| -> Option<f32> {
+        let r_max2 = (0.022 * s).powi(2);
+        let r_tight2 = (0.009 * s).powi(2);
+        let inv_2sig2 = 1.0 / (2.0 * (0.0085 * s).powi(2));
+        let mut w_sum = 0.0_f32;
+        let mut z_sum = 0.0_f32;
+        let mut local_max = f32::NEG_INFINITY;
+        let mut nearest_d2 = f32::INFINITY;
+        let mut nearest_z = 0.0_f32;
+        for &fp in &face_pts {
+            let dx = fp.x - qx;
+            let dy = fp.y - qy;
+            let d2 = dx * dx + dy * dy;
+            if d2 < nearest_d2 {
+                nearest_d2 = d2;
+                nearest_z = fp.z;
+            }
+            if d2 < r_max2 {
+                let w = (-d2 * inv_2sig2).exp();
+                w_sum += w;
+                z_sum += fp.z * w;
+                if d2 < r_tight2 && fp.z > local_max {
+                    local_max = fp.z;
+                }
+            }
+        }
+        if w_sum > 1.0e-5 {
+            let avg = z_sum / w_sum;
+            Some(if local_max.is_finite() {
+                avg.max(local_max)
+            } else {
+                avg
+            })
+        } else if nearest_d2 < (0.05 * s).powi(2) {
+            Some(nearest_z)
+        } else {
+            None
+        }
+    };
+
+    // 4. Exact front & back torso/shirt surface heightfields (combining worn TopCloth + morphed body)
+    //    so the front hijab panel hugs the chest/shirt and the back panel hugs the back/shirt!
+    let gx = 48_usize;
+    let gy = 40_usize;
+    let grid_hw = lm.shoulder_half_x + 0.065 * s;
+    let grid_x0 = lm.head.x - grid_hw;
+    let grid_dx = 2.0 * grid_hw;
+    let grid_y0 = y_hem_front.min(y_hem_back) - 0.04 * s;
+    let grid_y1 = lm.chin_y + 0.025 * s;
+    let grid_dy = (grid_y1 - grid_y0).max(0.10);
+    let spine_z = 0.5 * (lm.chest.z + lm.neck.z);
+
+    let mut front_grid = vec![f32::NEG_INFINITY; gy * gx];
+    let mut back_grid = vec![f32::INFINITY; gy * gx];
+    let mut feed_torso_point = |p: Vec3| {
+        if p.y < grid_y0 || p.y > grid_y1 || (p.x - lm.head.x).abs() > grid_hw {
+            return;
+        }
+        let ix = (((p.x - grid_x0) / grid_dx) * (gx - 1) as f32)
+            .round()
+            .clamp(0.0, (gx - 1) as f32) as usize;
+        let iy = (((p.y - grid_y0) / grid_dy) * (gy - 1) as f32)
+            .round()
+            .clamp(0.0, (gy - 1) as f32) as usize;
+        let idx = iy * gx + ix;
+        if p.z >= spine_z - 0.025 * s && p.z > front_grid[idx] {
+            front_grid[idx] = p.z;
+        }
+        if p.z <= spine_z + 0.025 * s && p.z < back_grid[idx] {
+            back_grid[idx] = p.z;
+        }
+    };
+    for &p in morphed {
+        feed_torso_point(p);
+    }
+    for &p in garment_pts {
+        feed_torso_point(p);
+    }
+
+    // Fill empty cells cleanly from horizontal/vertical neighbors
+    for _ in 0..8 {
+        let prev_f = front_grid.clone();
+        let prev_b = back_grid.clone();
+        for iy in 0..gy {
+            for ix in 0..gx {
+                let idx = iy * gx + ix;
+                if !prev_f[idx].is_finite() {
+                    let mut sum = 0.0_f32;
+                    let mut cnt = 0.0_f32;
+                    for (dyi, dxi) in [(-1_isize, 0_isize), (1, 0), (0, -1), (0, 1)] {
+                        let yy = iy as isize + dyi;
+                        let xx = ix as isize + dxi;
+                        if yy >= 0 && yy < gy as isize && xx >= 0 && xx < gx as isize {
+                            let val = prev_f[yy as usize * gx + xx as usize];
+                            if val.is_finite() {
+                                sum += val;
+                                cnt += 1.0;
+                            }
+                        }
+                    }
+                    if cnt > 0.0 {
+                        front_grid[idx] = sum / cnt;
+                    }
+                }
+                if !prev_b[idx].is_finite() {
+                    let mut sum = 0.0_f32;
+                    let mut cnt = 0.0_f32;
+                    for (dyi, dxi) in [(-1_isize, 0_isize), (1, 0), (0, -1), (0, 1)] {
+                        let yy = iy as isize + dyi;
+                        let xx = ix as isize + dxi;
+                        if yy >= 0 && yy < gy as isize && xx >= 0 && xx < gx as isize {
+                            let val = prev_b[yy as usize * gx + xx as usize];
+                            if val.is_finite() {
+                                sum += val;
+                                cnt += 1.0;
+                            }
+                        }
+                    }
+                    if cnt > 0.0 {
+                        back_grid[idx] = sum / cnt;
+                    }
+                }
+            }
+        }
+    }
+    for v in &mut front_grid {
+        if !v.is_finite() {
+            *v = spine_z + 0.08 * s;
+        }
+    }
+    for v in &mut back_grid {
+        if !v.is_finite() {
+            *v = spine_z - 0.08 * s;
+        }
+    }
+
+    // Smooth heightfields while preserving outer surface envelope (never sinks into shirt!)
+    let orig_front = front_grid.clone();
+    let orig_back = back_grid.clone();
+    for _ in 0..3 {
+        let pf = front_grid.clone();
+        let pb = back_grid.clone();
+        for iy in 0..gy {
+            for ix in 0..gx {
+                let mut sf = 0.0_f32;
+                let mut sb = 0.0_f32;
+                let mut ws = 0.0_f32;
+                for dyi in -1_isize..=1 {
+                    let yy = (iy as isize + dyi).clamp(0, (gy - 1) as isize) as usize;
+                    for dxi in -1_isize..=1 {
+                        let xx = (ix as isize + dxi).clamp(0, (gx - 1) as isize) as usize;
+                        let w = if dyi == 0 && dxi == 0 { 4.0 } else { 1.0 };
+                        sf += pf[yy * gx + xx] * w;
+                        sb += pb[yy * gx + xx] * w;
+                        ws += w;
+                    }
+                }
+                let idx = iy * gx + ix;
+                front_grid[idx] = (sf / ws).max(orig_front[idx]);
+                back_grid[idx] = (sb / ws).min(orig_back[idx]);
+            }
+        }
+    }
+
+    // Apply gentle downward fabric-gravity drape under bust/neck hollows so cloth flows smoothly
+    // over the chest & back contours without sucking sharply into deep under-bust/throat creases
+    let step_y = grid_dy / (gy - 1).max(1) as f32;
+    let max_inward_slope_front = 0.42 * step_y;
+    let max_inward_slope_back = 0.42 * step_y;
+    for ix in 0..gx {
+        for iy in (0..(gy - 1)).rev() {
+            let above = (iy + 1) * gx + ix;
+            let cur = iy * gx + ix;
+            let y_cur = grid_y0 + (iy as f32 / (gy - 1) as f32) * grid_dy;
+            // Below collarbone, gently allow cloth to drape softly off bust crest while staying close to shirt
+            if y_cur < lm.neck.y - 0.02 * s {
+                front_grid[cur] = front_grid[cur].max(front_grid[above] - max_inward_slope_front);
+                back_grid[cur] = back_grid[cur].min(back_grid[above] + max_inward_slope_back);
+            }
+        }
+    }
+
+    let sample_grid = |grid: &[f32], x: f32, y: f32| -> f32 {
+        let fx = (((x - grid_x0) / grid_dx) * (gx - 1) as f32).clamp(0.0, (gx - 1) as f32);
+        let fy = (((y - grid_y0) / grid_dy) * (gy - 1) as f32).clamp(0.0, (gy - 1) as f32);
+        let x0 = fx.floor() as usize;
+        let x1 = (x0 + 1).min(gx - 1);
+        let y0 = fy.floor() as usize;
+        let y1 = (y0 + 1).min(gy - 1);
+        let tx = fx - x0 as f32;
+        let ty = fy - y0 as f32;
+        let v00 = grid[y0 * gx + x0];
+        let v01 = grid[y0 * gx + x1];
+        let v10 = grid[y1 * gx + x0];
+        let v11 = grid[y1 * gx + x1];
+        let v0 = v00 + (v01 - v00) * tx;
+        let v1 = v10 + (v11 - v10) * tx;
+        v0 + (v1 - v0) * ty
+    };
+
+    // Radii at the dome base and flowing A-line shoulder width
+    let base_rx = ear_rx;
+    let base_rz = dome_rz;
+    // Keep horizontal width neatly across the collarbone/chest/back without jutting into T-pose sleeves
+    let sh_rx = lm.shoulder_half_x * 1.00 + 0.022 * s;
+    let stride = segs + 1;
+    let mut positions = Vec::with_capacity((rows + 1) * stride);
+    let mut uvs = Vec::with_capacity((rows + 1) * stride);
+
+    for ri in 0..=rows {
+        let v = ri as f32 / rows as f32;
         for si in 0..=segs {
             let u = si as f32 / segs as f32;
             let a = u * TAU;
-            // Open front face region smoothly on mid-head rings
-            let mut z = a.cos() * rz;
-            if ri == 2 && a.cos() > 0.35 {
-                z *= 0.72;
+            let (sin_a, cos_a) = a.sin_cos();
+
+            let mut p = if ri == rows {
+                Vec3::new(lm.head.x, dome_cy + dome_ry, dome_cz)
+            } else if ri >= drape_rows {
+                // Smooth 16-ring spherical dome closely following cranium & covering both ears
+                let td = (ri - drape_rows) as f32 / dome_rows as f32;
+                let phi = (1.0 - td) * phi_max;
+                let sin_p = phi.sin();
+                let cos_p = phi.cos();
+                // Widen smoothly ONLY over the lateral ear zone (|sin_a| large, not on front forehead/temples!)
+                let ear_lat = ((phi - PI * 0.22) / (PI * 0.28)).clamp(0.0, 1.0);
+                let ear_lat = ear_lat * ear_lat * (3.0 - 2.0 * ear_lat);
+                let ear_az = ((0.55 - cos_a) / 0.65).clamp(0.0, 1.0);
+                let rx_base = crown_rx + (ear_rx - crown_rx) * ear_lat * ear_az;
+                let back_full = (-cos_a).max(0.0).powi(2)
+                    * (0.011 * s * volume)
+                    * (phi / phi_max).powf(1.4);
+                let rx = rx_base * sin_p;
+                let rz = dome_rz * sin_p + back_full;
+                let y = dome_cy + dome_ry * cos_p;
+                Vec3::new(lm.head.x + sin_a * rx, y, dome_cz + cos_a * rz)
+            } else {
+                // Flowing A-line shawl whose front & back panels conform directly onto the chest & back shirt!
+                let t = 1.0 - ri as f32 / drape_rows as f32;
+                let front_u = cos_a.max(0.0).powf(1.55);
+                let back_u = (-cos_a).max(0.0).powf(1.55);
+                let hem_y = y_hem_side
+                    - (y_hem_side - y_hem_front) * front_u
+                    - (y_hem_side - y_hem_back) * back_u;
+                let y = y_dome_base + (hem_y - y_dome_base) * t;
+
+                let side_flare = t.powf(1.25);
+                let tip_taper = 1.0 - 0.16 * (front_u + back_u) * t * t;
+                let rx = (base_rx + (sh_rx - base_rx) * side_flare) * tip_taper;
+                let x = lm.head.x + sin_a * rx;
+
+                // Soft vertical cloth folds
+                let fold_env = (t * 1.15).clamp(0.0, 1.0).powf(1.5);
+                let fold = ((4.0 * a).cos() * 0.0034 + (7.0 * a + 0.5).sin() * 0.0018) * s * fold_env;
+                let vol_pad = (0.0065 + 0.004 * (volume - 0.5)) * s;
+
+                // Blend smoothly from head/ear wrap at t=0 onto actual front/back shirt surface for t > 0.12
+                let head_z = dome_cz
+                    + cos_a
+                        * (base_rz
+                            + (-cos_a).max(0.0).powi(2) * (0.011 * s * volume) * (1.0 - t * 0.5));
+                let body_blend = ((y_dome_base - y) / (0.11 * s)).clamp(0.0, 1.0);
+                let body_blend = body_blend * body_blend * (3.0 - 2.0 * body_blend);
+
+                let z = if cos_a >= 0.0 {
+                    // Front chest drape: bridges softly from chin onto chest, then hugs the front shirt!
+                    let fz = sample_grid(&front_grid, x, y);
+                    // Bridge smoothly across neck hollow between chin and upper chest
+                    let neck_bridge =
+                        ((y - (lm.neck.y - 0.03 * s)) / (lm.chin_y - (lm.neck.y - 0.03 * s)).max(0.04))
+                            .clamp(0.0, 1.0);
+                    let upper_chest_z = sample_grid(&front_grid, x, lm.neck.y - 0.04 * s);
+                    let bridge_z = upper_chest_z + (lm.chin_z - upper_chest_z) * neck_bridge;
+                    let surface_z = fz.max(bridge_z * (0.35 + 0.65 * cos_a));
+                    let target_z = surface_z + vol_pad + fold;
+                    // Blend smoothly toward side profile near cos_a -> 0
+                    let side_z = dome_cz + cos_a * (base_rz * 0.85);
+                    let conformed = side_z + (target_z - side_z) * cos_a.powf(0.55);
+                    head_z + (conformed - head_z) * body_blend
+                } else {
+                    // Back drape: bridges softly from back of head onto upper back, then hugs the back shirt!
+                    let bz = sample_grid(&back_grid, x, y);
+                    let neck_bridge =
+                        ((y - (lm.neck.y - 0.03 * s)) / (lm.head.y - (lm.neck.y - 0.03 * s)).max(0.04))
+                            .clamp(0.0, 1.0);
+                    let upper_back_z = sample_grid(&back_grid, x, lm.neck.y - 0.04 * s);
+                    let bridge_z = upper_back_z + (lm.skull_min_z - upper_back_z) * neck_bridge;
+                    let surface_z = bz.min(bridge_z);
+                    let target_z = surface_z - vol_pad - fold;
+                    let abs_c = (-cos_a).clamp(0.0, 1.0);
+                    let side_z = dome_cz + cos_a * (base_rz * 0.85);
+                    let conformed = side_z + (target_z - side_z) * abs_c.powf(0.55);
+                    head_z + (conformed - head_z) * body_blend
+                };
+
+                Vec3::new(x, y, z)
+            };
+
+            // Pull the cloth collar immediately surrounding the face opening smoothly onto the
+            // actual forehead, cheek, jawline, and under-chin skin so there is ZERO dark hollow gap!
+            if ri < rows && cos_a > 0.25 {
+                let oy = (p.y - face_cy) / face_ry;
+                let ox = (p.x - lm.head.x) / face_rx_at(oy);
+                let od = (ox * ox + oy * oy).sqrt();
+                let y_fade = ((p.y - (lm.chin_y - 0.040 * s)) / (0.032 * s)).clamp(0.0, 1.0);
+                let y_fade = y_fade * y_fade * (3.0 - 2.0 * y_fade);
+                if od < 1.58 && y_fade > 0.0 {
+                    if let Some(fz) = query_face_z(p.x, p.y) {
+                        let w_od = ((1.58 - od) / 0.58).clamp(0.0, 1.0);
+                        let w_od = w_od * w_od * (3.0 - 2.0 * w_od);
+                        let w_front = ((cos_a - 0.25) / 0.45).clamp(0.0, 1.0);
+                        let hug_w = w_od * w_front * y_fade;
+                        let target_z = fz + 0.0026 * s;
+                        p.z = p.z + (target_z - p.z) * hug_w;
+                    }
+                }
             }
-            positions.push(center + Vec3::new(a.sin() * rx, dy, z));
+
+            positions.push(p);
             uvs.push(Vec2::new(u, v));
         }
     }
-    let stride = segs + 1;
-    for ri in 0..(rings.len() - 1) {
+
+    // Emit quads outside the arched/oval face opening
+    let mut kept_quads = Vec::with_capacity(rows * segs);
+    for ri in 0..rows {
         for si in 0..segs {
-            // Leave face opening clean on the front middle ring
-            let a_mid = (si as f32 + 0.5) / segs as f32 * TAU;
-            if ri == 1 && a_mid.cos() > 0.55 {
-                continue;
-            }
             let a = (ri * stride + si) as u32;
             let b = a + 1;
             let c = ((ri + 1) * stride + si + 1) as u32;
             let d = ((ri + 1) * stride + si) as u32;
-            indices.extend_from_slice(&[a, b, c, a, c, d]);
+
+            let mid = (positions[a as usize]
+                + positions[b as usize]
+                + positions[c as usize]
+                + positions[d as usize])
+                * 0.25;
+            let a_mid = (si as f32 + 0.5) / segs as f32 * TAU;
+            let oy = (mid.y - face_cy) / face_ry;
+            let ox = (mid.x - lm.head.x) / face_rx_at(oy);
+            let od = (ox * ox + oy * oy).sqrt();
+
+            if a_mid.cos() > 0.22 && od < 0.98 && ri < rows - 3 {
+                continue;
+            }
+            kept_quads.push([a, b, c, d]);
         }
     }
-    build_rigid_submesh(
-        "Hijab",
-        MaterialSlot::Hair,
-        &positions,
-        &uvs,
-        &indices,
-        BONE_HEAD as u16,
-    )
+
+    // Identify the open face-opening boundary loop (unifying wrap seam si=0 and si=segs)
+    let canon = |idx: u32| -> u32 {
+        let r = idx as usize / stride;
+        let s_i = idx as usize % stride;
+        if s_i == segs {
+            (r * stride) as u32
+        } else {
+            idx
+        }
+    };
+    let mut edge_counts: std::collections::HashMap<(u32, u32), u32> =
+        std::collections::HashMap::with_capacity(kept_quads.len() * 2);
+    for &[a, b, c, d] in &kept_quads {
+        for (u_v, v_v) in [(a, b), (b, c), (c, d), (d, a)] {
+            let cu = canon(u_v);
+            let cv = canon(v_v);
+            if cu == cv {
+                continue;
+            }
+            let key = if cu < cv { (cu, cv) } else { (cv, cu) };
+            *edge_counts.entry(key).or_insert(0) += 1;
+        }
+    }
+
+    let mut is_face_rim = vec![false; positions.len()];
+    for (&(u_v, v_v), &cnt) in &edge_counts {
+        if cnt != 1 {
+            continue;
+        }
+        let ru = u_v as usize / stride;
+        let rv = v_v as usize / stride;
+        if (ru == 0 && rv == 0) || ru == rows || rv == rows {
+            continue;
+        }
+        is_face_rim[u_v as usize] = true;
+        is_face_rim[v_v as usize] = true;
+        if u_v as usize % stride == 0 {
+            is_face_rim[u_v as usize + segs] = true;
+        }
+        if v_v as usize % stride == 0 {
+            is_face_rim[v_v as usize + segs] = true;
+        }
+    }
+
+    // Seat EVERY face-opening rim vertex directly onto the actual morphed face skin contour!
+    for (idx, p) in positions.iter_mut().enumerate() {
+        if !is_face_rim[idx] {
+            continue;
+        }
+        let oy0 = ((p.y - face_cy) / face_ry).clamp(-1.5, 1.5);
+        let rx0 = face_rx_at(oy0);
+        let ox0 = (p.x - lm.head.x) / rx0;
+        let od = (ox0 * ox0 + oy0 * oy0).sqrt().max(1.0e-4);
+        let oy = oy0 / od;
+        let ox = ox0 / od;
+        p.y = face_cy + oy * face_ry;
+        p.x = lm.head.x + ox * face_rx_at(oy);
+
+        if let Some(fz) = query_face_z(p.x, p.y) {
+            p.z = fz + 0.0022 * s;
+        }
+    }
+
+    // Smooth cloth relaxation across the face collar & drape interior so fabric flows like soft jersey,
+    // while keeping the face rim locked snugly onto the skin and enforcing shirt clearance after each pass.
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); positions.len()];
+    for &[a, b, c, d] in &kept_quads {
+        for (u_v, v_v) in [(a, b), (b, c), (c, d), (d, a)] {
+            let iu = u_v as usize;
+            let iv = v_v as usize;
+            if !adj[iu].contains(&iv) {
+                adj[iu].push(iv);
+            }
+            if !adj[iv].contains(&iu) {
+                adj[iv].push(iu);
+            }
+        }
+    }
+    let is_near_rim: Vec<bool> = (0..positions.len())
+        .map(|i| {
+            !is_face_rim[i]
+                && i / stride > 0
+                && i / stride < rows
+                && adj[i].iter().any(|&nb| is_face_rim[nb])
+        })
+        .collect();
+
+    let sample_grid_extrema = |grid: &[f32], x: f32, y: f32, take_max: bool| -> f32 {
+        let fx = (((x - grid_x0) / grid_dx) * (gx - 1) as f32).clamp(0.0, (gx - 1) as f32);
+        let fy = (((y - grid_y0) / grid_dy) * (gy - 1) as f32).clamp(0.0, (gy - 1) as f32);
+        let cx = fx.round() as isize;
+        let cy = fy.round() as isize;
+        let mut best = sample_grid(grid, x, y);
+        for dyi in -1_isize..=1 {
+            let yy = (cy + dyi).clamp(0, (gy - 1) as isize) as usize;
+            for dxi in -1_isize..=1 {
+                let xx = (cx + dxi).clamp(0, (gx - 1) as isize) as usize;
+                let val = grid[yy * gx + xx];
+                if take_max {
+                    best = best.max(val);
+                } else {
+                    best = best.min(val);
+                }
+            }
+        }
+        best
+    };
+
+    for _ in 0..3 {
+        let prev = positions.clone();
+        for i in 0..positions.len() {
+            let ri = i / stride;
+            if is_face_rim[i] || ri == 0 || ri == rows || adj[i].is_empty() {
+                continue;
+            }
+            let weight = if is_near_rim[i] {
+                0.42
+            } else if ri < drape_rows {
+                0.35
+            } else {
+                0.0
+            };
+            if weight <= 0.0 {
+                continue;
+            }
+            let avg: Vec3 = adj[i].iter().map(|&nb| prev[nb]).sum::<Vec3>() / adj[i].len() as f32;
+            let mut next_p = prev[i].lerp(avg, weight);
+            let si = i % stride;
+            let a = si as f32 / segs as f32 * TAU;
+            let cos_a = a.cos();
+            // Keep near-rim vertices strictly outside actual face skin
+            if next_p.y >= lm.chin_y - 0.025 * s && cos_a > 0.20 {
+                if let Some(fz) = query_face_z(next_p.x, next_p.y) {
+                    if next_p.z < fz + 0.0022 * s {
+                        next_p.z = fz + 0.0022 * s;
+                    }
+                }
+            }
+            // Keep lower front/back shawl strictly outside shirt/body surface
+            if next_p.y < lm.chin_y - 0.012 * s {
+                if cos_a > 0.08 {
+                    let fz = sample_grid_extrema(&front_grid, next_p.x, next_p.y, true);
+                    let min_z = fz + 0.0075 * s;
+                    if next_p.z < min_z {
+                        next_p.z = min_z;
+                    }
+                } else if cos_a < -0.08 {
+                    let bz = sample_grid_extrema(&back_grid, next_p.x, next_p.y, false);
+                    let max_z = bz - 0.0080 * s;
+                    if next_p.z > max_z {
+                        next_p.z = max_z;
+                    }
+                }
+            }
+            positions[i] = next_p;
+        }
+        for ri in 0..=rows {
+            let p0 = positions[ri * stride];
+            positions[ri * stride + segs] = p0;
+        }
+    }
+
+    // Final safety guarantee on hem & drape so front/back shirt NEVER clips through anywhere!
+    for ri in 0..=drape_rows {
+        for si in 0..=segs {
+            let idx = ri * stride + si;
+            if is_face_rim[idx] {
+                continue;
+            }
+            let a = si as f32 / segs as f32 * TAU;
+            let cos_a = a.cos();
+            let p = &mut positions[idx];
+            if p.y < lm.chin_y - 0.012 * s {
+                if cos_a > 0.08 {
+                    let fz = sample_grid_extrema(&front_grid, p.x, p.y, true);
+                    let min_z = fz + 0.0075 * s;
+                    if p.z < min_z {
+                        p.z = min_z;
+                    }
+                } else if cos_a < -0.08 {
+                    let bz = sample_grid_extrema(&back_grid, p.x, p.y, false);
+                    let max_z = bz - 0.0080 * s;
+                    if p.z > max_z {
+                        p.z = max_z;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut indices = Vec::with_capacity(kept_quads.len() * 6);
+    for [a, b, c, d] in kept_quads {
+        indices.extend_from_slice(&[a, b, c, a, c, d]);
+    }
+
+    // Compute smooth outward normals, averaging across wrap seam si=0 / si=segs and top pole
+    let mut normals = vec![Vec3::ZERO; positions.len()];
+    for tri in indices.as_chunks::<3>().0 {
+        let a = tri[0] as usize;
+        let b = tri[1] as usize;
+        let c = tri[2] as usize;
+        let n = (positions[b] - positions[a]).cross(positions[c] - positions[a]);
+        normals[a] += n;
+        normals[b] += n;
+        normals[c] += n;
+    }
+    for ri in 0..rows {
+        let n_seam = normals[ri * stride] + normals[ri * stride + segs];
+        normals[ri * stride] = n_seam;
+        normals[ri * stride + segs] = n_seam;
+    }
+    for si in 0..=segs {
+        normals[rows * stride + si] = Vec3::Y;
+    }
+
+    // Compact away unused face-opening interior vertices + smooth Head/Neck/Spine2 skinning
+    let mut remap = vec![u32::MAX; positions.len()];
+    let mut vertices = Vec::with_capacity(positions.len());
+    let mut compact_indices = Vec::with_capacity(indices.len());
+    for old_i in indices {
+        let oi = old_i as usize;
+        let ni = if remap[oi] == u32::MAX {
+            let id = vertices.len() as u32;
+            remap[oi] = id;
+            let p = positions[oi];
+            let (joints, weights) = if p.y >= lm.chin_y {
+                ([BONE_HEAD as u16, 0, 0, 0], [1.0, 0.0, 0.0, 0.0])
+            } else if p.y >= lm.neck.y {
+                let t = ((p.y - lm.neck.y) / (lm.chin_y - lm.neck.y).max(0.02)).clamp(0.0, 1.0);
+                (
+                    [BONE_HEAD as u16, BONE_NECK as u16, 0, 0],
+                    [t, 1.0 - t, 0.0, 0.0],
+                )
+            } else {
+                let span = (lm.neck.y - y_hem_front).max(0.05);
+                let t = ((p.y - y_hem_front) / span).clamp(0.0, 1.0);
+                let w_neck = t * 0.55;
+                (
+                    [BONE_SPINE2 as u16, BONE_NECK as u16, 0, 0],
+                    [1.0 - w_neck, w_neck, 0.0, 0.0],
+                )
+            };
+            vertices.push(Vertex {
+                position: p.to_array(),
+                normal: normals[oi].try_normalize().unwrap_or(Vec3::Y).to_array(),
+                uv: uvs[oi].to_array(),
+                joints,
+                weights,
+            });
+            id
+        } else {
+            remap[oi]
+        };
+        compact_indices.push(ni);
+    }
+
+    SubMesh {
+        name: "Hijab".to_owned(),
+        material_slot: MaterialSlot::Hair,
+        vertices,
+        indices: compact_indices,
+    }
 }
 
 fn build_fitted_accessory(id: &str, bones: &[Vec3]) -> Option<SubMesh> {

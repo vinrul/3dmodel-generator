@@ -424,7 +424,7 @@ pub fn randomize_human(human: &mut HumanParams, presets: &[InstitutionPreset]) {
             "short_neat",
             "straight_short",
             "bob",
-            "curly_keriting",
+            "braid",
             "curly_afro",
             "side_part",
         ]
@@ -443,7 +443,7 @@ pub fn randomize_human(human: &mut HumanParams, presets: &[InstitutionPreset]) {
             "straight_short",
             "side_part",
             "wavy_ikal",
-            "curly_keriting",
+            "braid",
             "bob",
             "ponytail",
             "bun",
@@ -462,7 +462,7 @@ pub fn randomize_human(human: &mut HumanParams, presets: &[InstitutionPreset]) {
     } else {
         0.0
     };
-    human.hair.curl_intensity = rng.range(0.0, 0.8);
+    human.hair.curl_intensity = 0.0;
     human.hair.facial_hair_preset = if gender == Gender::Male && !kid {
         rng.pick(catalog::FACIAL_HAIR_PRESETS).id.to_owned()
     } else {

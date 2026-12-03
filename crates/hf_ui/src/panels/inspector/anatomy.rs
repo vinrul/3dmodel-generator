@@ -366,7 +366,6 @@ pub(crate) fn hair_tab(
             super::wardrobe::track_template_cards(ui, theme, "hair_templates", "hair", &mut human.hair.style_preset, studio, Icon::Hair, actions, dirty);
             tracked_slider(ui, theme, "Panjang Rambut", &mut human.hair.hair_length, 0.5..=1.5, 0.01, 1.0, "×", 2, actions, dirty);
             tracked_slider(ui, theme, "Volume Rambut", &mut human.hair.hair_volume, 0.5..=1.5, 0.01, 1.0, "×", 2, actions, dirty);
-            tracked_slider(ui, theme, "Intensitas Keriting", &mut human.hair.curl_intensity, 0.0..=1.0, 0.01, 0.0, "", 2, actions, dirty);
             WidgetResponse::NONE
         },
     );

@@ -318,7 +318,7 @@ impl FaceParams {
 #[serde(default)]
 pub struct HairParams {
     /// `bald`, `buzz_military`, `short_neat`, `side_part`, `straight_short`,
-    /// `straight_long_gondrong`, `wavy_ikal`, `curly_keriting`, `curly_afro`,
+    /// `straight_long_gondrong`, `wavy_ikal`, `braid`, `curly_afro`,
     /// `bob`, `ponytail`, `bun`, `hijab`, or a modular GLB asset id.
     pub style_preset: String,
     /// `0.5 ..= 1.5`.

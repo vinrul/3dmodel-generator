@@ -242,3 +242,136 @@ fn low_poly_mode_stays_under_10k_tris_for_default_and_heaviest_presets() {
         low_heavy.stats.total_vertices,
     );
 }
+
+#[test]
+fn sanggul_bun_hijab_rounded_full_ear_coverage_and_braid_work() {
+    use hf_core::MeshDetail;
+    use hf_mesh::makehuman::{hair_proxy_id, hair_texture_filename};
+
+    // 1. Braid replaces Keriting (with backwards-compatible alias), distinct from wavy_ikal
+    assert_eq!(hair_proxy_id("braid"), Some("hair_braid01"));
+    assert_eq!(hair_proxy_id("curly_keriting"), Some("hair_braid01"));
+    assert_eq!(hair_proxy_id("wavy_ikal"), Some("hair_bob02"));
+    assert_eq!(hair_texture_filename("bun"), Some("hair_ponytail01.png"));
+
+    // 2. Sculpted Donut Sanggul ("bun"): protrudes behind upper skull, no hanging ponytail tail
+    let mut bun_p = HumanParams::default();
+    bun_p.profile.gender = Gender::Female;
+    bun_p.hair.style_preset = "bun".to_owned();
+    let bun_model = build_human_model(&bun_p).expect("bun model");
+    bun_model.validate().expect("bun valid");
+    let bun_hair = bun_model
+        .submeshes
+        .iter()
+        .find(|s| s.material_slot == MaterialSlot::Hair)
+        .expect("bun hair submesh");
+    let skin = bun_model
+        .submeshes
+        .iter()
+        .find(|s| s.material_slot == MaterialSlot::Skin)
+        .expect("skin submesh");
+    let skel = bun_model.skeleton.as_ref().unwrap().rest_positions();
+    let neck_y = skel[hf_rig::skeleton::BONE_NECK].y;
+    let skull_min_z = skin
+        .vertices
+        .iter()
+        .filter(|v| v.position[1] > neck_y + 0.04)
+        .map(|v| v.position[2])
+        .fold(f32::INFINITY, f32::min);
+    let bun_min_z = bun_hair
+        .vertices
+        .iter()
+        .map(|v| v.position[2])
+        .fold(f32::INFINITY, f32::min);
+    let bun_min_y = bun_hair
+        .vertices
+        .iter()
+        .map(|v| v.position[1])
+        .fold(f32::INFINITY, f32::min);
+    assert!(
+        bun_min_z < skull_min_z - 0.045,
+        "donut sanggul should protrude cleanly behind skull: bun_min_z={bun_min_z}, skull_min_z={skull_min_z}"
+    );
+    assert!(
+        bun_min_y > neck_y,
+        "sanggul should not keep the low hanging ponytail tail: bun_min_y={bun_min_y}, neck_y={neck_y}"
+    );
+
+    // LowPoly bun stays under 10k tris
+    bun_p.profile.mesh_detail = MeshDetail::LowPoly;
+    let bun_low = build_human_model(&bun_p).expect("bun low poly");
+    bun_low.validate().expect("bun low poly valid");
+    assert!(bun_low.stats.total_triangles <= MeshDetail::LOW_POLY_MAX_TRIS);
+
+    // 3. Hijab: rounded dome top + covers full crown & protruding ears completely
+    let mut hijab_p = HumanParams::default();
+    hijab_p.profile.gender = Gender::Female;
+    hijab_p.hair.style_preset = "hijab".to_owned();
+    hijab_p.face.ear_size = 1.3;
+    hijab_p.face.ear_protrusion = 1.0;
+    let hijab_model = build_human_model(&hijab_p).expect("hijab model");
+    hijab_model.validate().expect("hijab valid");
+    let hijab = hijab_model
+        .submeshes
+        .iter()
+        .find(|s| s.material_slot == MaterialSlot::Hair)
+        .expect("hijab submesh");
+    let h_skin = hijab_model
+        .submeshes
+        .iter()
+        .find(|s| s.material_slot == MaterialSlot::Skin)
+        .expect("hijab skin");
+    let h_skel = hijab_model.skeleton.as_ref().unwrap().rest_positions();
+    let h_neck_y = h_skel[hf_rig::skeleton::BONE_NECK].y;
+    let h_eye_y = h_skel[hf_rig::skeleton::BONE_LEFT_EYE].y;
+
+    let skin_crown_y = h_skin
+        .vertices
+        .iter()
+        .map(|v| v.position[1])
+        .fold(f32::NEG_INFINITY, f32::max);
+    let hijab_top_y = hijab
+        .vertices
+        .iter()
+        .map(|v| v.position[1])
+        .fold(f32::NEG_INFINITY, f32::max);
+    assert!(
+        hijab_top_y > skin_crown_y + 0.010,
+        "hijab dome must cover full crown: hijab_top_y={hijab_top_y}, skin_crown_y={skin_crown_y}"
+    );
+
+    let ear_max_x = h_skin
+        .vertices
+        .iter()
+        .filter(|v| v.position[1] > h_neck_y + 0.03 && v.position[1] < h_eye_y + 0.04)
+        .map(|v| v.position[0].abs())
+        .fold(0.0_f32, f32::max);
+    let hijab_ear_max_x = hijab
+        .vertices
+        .iter()
+        .filter(|v| v.position[1] > h_neck_y + 0.03 && v.position[1] < h_eye_y + 0.04)
+        .map(|v| v.position[0].abs())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        hijab_ear_max_x > ear_max_x + 0.008,
+        "hijab must completely cover protruding ears: hijab_ear_max_x={hijab_ear_max_x}, ear_max_x={ear_max_x}"
+    );
+
+    // Check smooth rounded top (not flat!): upper 3.5 cm of dome must have intermediate rings with smooth tapering width
+    let upper_mid_max_x = hijab
+        .vertices
+        .iter()
+        .filter(|v| v.position[1] > hijab_top_y - 0.025 && v.position[1] < hijab_top_y - 0.006)
+        .map(|v| v.position[0].abs())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        upper_mid_max_x > 0.025 && upper_mid_max_x < hijab_ear_max_x * 0.78,
+        "hijab top should taper smoothly in a rounded dome: upper_mid_max_x={upper_mid_max_x}, hijab_ear_max_x={hijab_ear_max_x}"
+    );
+
+    // LowPoly hijab stays under 10k tris
+    hijab_p.profile.mesh_detail = MeshDetail::LowPoly;
+    let hijab_low = build_human_model(&hijab_p).expect("hijab low poly");
+    hijab_low.validate().expect("hijab low poly valid");
+    assert!(hijab_low.stats.total_triangles <= MeshDetail::LOW_POLY_MAX_TRIS);
+}
