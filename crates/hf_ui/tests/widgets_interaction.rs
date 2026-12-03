@@ -206,3 +206,96 @@ fn decal_canvas_updates_during_drag_and_commits_once_on_release() {
     assert!(quick.changed && quick.committed);
     assert!(x.abs() < 0.001 && y.abs() < 0.001);
 }
+
+#[test]
+fn modal_buttons_and_escape_work_above_backdrop() {
+    use std::collections::HashMap;
+    use hf_core::{GeneratorKind, GeneratorPayload, HumanParams, ProjectFile};
+    use hf_ui::{draw_studio, ModalChoice, StudioContext, StudioUiState, ViewportStats};
+
+    let ctx = ready_context();
+    let theme = ThemeTokens::default();
+    let mut project = ProjectFile::new("Test", GeneratorPayload::Human(HumanParams::default()));
+    let logos = HashMap::new();
+
+    let run_studio = |time: f64,
+                      events: Vec<Event>,
+                      state: &mut StudioUiState,
+                      project: &mut ProjectFile| {
+        let mut actions = hf_ui::UiActions::default();
+        let mut raw = raw_input(time, events);
+        raw.screen_rect = Some(egui::Rect::from_min_size(Pos2::ZERO, egui::Vec2::new(1280.0, 800.0)));
+        let _ = ctx.run(raw, |ctx| {
+            let studio = StudioContext {
+                active_generator: GeneratorKind::Human,
+                presets: &[],
+                recent_projects: &[],
+                current_path: None,
+                stats: ViewportStats::default(),
+                is_rigged: true,
+                timeline_clips: &[],
+                templates: &[],
+                logo_previews: &logos,
+                can_undo: false,
+                can_redo: false,
+                has_unsaved_changes: true,
+                has_recovery: false,
+                recovery: None,
+                blender_path: None,
+                autosave_interval_secs: 60,
+            };
+            actions = draw_studio(ctx, &theme, state, project, studio);
+        });
+        actions
+    };
+
+    // 1. Unsaved modal: clicking "Simpan" (left button inside centered 410px modal) must NOT be swallowed by backdrop
+    let mut state = StudioUiState::default();
+    state.unsaved_modal_open = true;
+    run_studio(0.10, Vec::new(), &mut state, &mut project);
+    // Modal is centered at (640, 400); "Simpan" button sits near left-bottom of modal (~x=505, y=430)
+    let simpan_pos = Pos2::new(500.0, 430.0);
+    run_studio(0.15, vec![Event::PointerMoved(simpan_pos)], &mut state, &mut project);
+    run_studio(
+        0.20,
+        vec![Event::PointerButton {
+            pos: simpan_pos,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        &mut state,
+        &mut project,
+    );
+    let act = run_studio(
+        0.25,
+        vec![Event::PointerButton {
+            pos: simpan_pos,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        &mut state,
+        &mut project,
+    );
+    assert_eq!(act.modal_choice, Some(ModalChoice::Save));
+    assert!(!state.unsaved_modal_open, "unsaved modal must close after clicking Simpan");
+
+    // 2. Settings modal: Escape key must cleanly close settings modal
+    state.settings_modal_open = true;
+    state.autosave_interval_buffer = 60.0;
+    run_studio(0.30, Vec::new(), &mut state, &mut project);
+    run_studio(
+        0.35,
+        vec![Event::Key {
+            key: egui::Key::Escape,
+            physical_key: Some(egui::Key::Escape),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        &mut state,
+        &mut project,
+    );
+    assert!(!state.settings_modal_open, "settings modal must close on Escape");
+}

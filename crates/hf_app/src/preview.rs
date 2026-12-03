@@ -2,9 +2,10 @@ use bevy::hierarchy::DespawnRecursiveExt;
 use bevy::math::Mat4;
 use bevy::pbr::wireframe::{Wireframe, WireframePlugin};
 use bevy::prelude::*;
-use bevy::render::mesh::{Indices, PrimitiveTopology};
+use bevy::render::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::render::{render_asset::RenderAssetUsages, view::NoFrustumCulling};
 use hf_core::{DirtyFlags, HumanParams};
+use hf_mesh::makehuman::build_makehuman_model_ex;
 use hf_mesh::{
     build_human_with_templates, BuiltModel, HumanGenerator, MaterialSlot, ModelGenerator, SubMesh,
 };
@@ -22,6 +23,7 @@ pub struct PreviewModel {
     pub height: f32,
     pub age_profile: AgeProfile,
     pub revision: u64,
+    pub clips_stale: bool,
 }
 
 impl PreviewModel {
@@ -46,6 +48,7 @@ impl PreviewModel {
             height,
             age_profile: evaluate_age_profile(params.profile.age, params.profile.gender),
             revision: 0,
+            clips_stale: false,
         }
     }
 }
@@ -86,11 +89,22 @@ fn rebuild_preview(
     catalog: Res<ModularCatalog>,
     textures: Res<PreviewTextures>,
     roots: Query<Entity, With<ModelRoot>>,
+    parts: Query<(&ModelPart, &Mesh3d, &MeshMaterial3d<StandardMaterial>)>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     session.dirty.remove(DirtyFlags::ANIMATION);
+    let dragging = session.drag_snapshot.is_some();
     if !session.dirty.intersects(DirtyFlags::RIG_AND_MESH) {
+        // Refresh deferred animation clips once the user finishes dragging or selects a clip
+        if preview.clips_stale && (!dragging || ui.state.selected_clip > 0) {
+            if let Some(skeleton) = &preview.model.skeleton {
+                preview.model.animations =
+                    hf_rig::builtin_animation_clips(skeleton, &preview.age_profile);
+                preview.clips_stale = false;
+                preview.revision = preview.revision.wrapping_add(1);
+            }
+        }
         return;
     }
     let Some(root) = roots.iter().next() else {
@@ -100,14 +114,29 @@ fn rebuild_preview(
         return;
     };
 
-    let model = match build_human_with_templates(params, &catalog.0) {
-        Ok(model) => model,
-        Err(error) => {
-            warn!("Human mesh rebuild failed: {error}");
+    // Defer expensive 360-frame IK animation baking while actively dragging a slider in T-Pose
+    let need_clips = !dragging || ui.state.selected_clip > 0 || preview.model.animations.is_empty();
+
+    let mut model = match build_makehuman_model_ex(params, &catalog.0, need_clips) {
+        Some(Ok(model)) => model,
+        Some(Err(error)) => {
+            warn!("MakeHuman mesh rebuild failed: {error}");
             session.dirty = DirtyFlags::NONE;
             return;
         }
+        None => match build_human_with_templates(params, &catalog.0) {
+            Ok(model) => model,
+            Err(error) => {
+                warn!("Human mesh rebuild failed: {error}");
+                session.dirty = DirtyFlags::NONE;
+                return;
+            }
+        },
     };
+    if !need_clips {
+        model.animations = std::mem::take(&mut preview.model.animations);
+    }
+
     let height = model
         .submeshes
         .iter()
@@ -119,38 +148,90 @@ fn rebuild_preview(
 
     let age_profile = evaluate_age_profile(params.profile.age, params.profile.gender);
 
-    commands.entity(root).despawn_descendants();
-    commands.entity(root).with_children(|parent| {
-        for (index, submesh) in model.submeshes.iter().enumerate() {
-            if submesh.vertices.is_empty() || submesh.indices.is_empty() {
-                continue;
-            }
-            let mesh = meshes.add(submesh_to_mesh(submesh));
-            let material =
-                materials.add(preview_material(&submesh.material_slot, params, &textures));
+    // Fast path: if spawned entities match the new submesh layout (true on 100% of slider drags!),
+    // update GPU Mesh positions/normals IN PLACE with zero entity despawn/respawn overhead!
+    let drawable_indices: Vec<usize> = model
+        .submeshes
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| !s.vertices.is_empty() && !s.indices.is_empty())
+        .map(|(i, _)| i)
+        .collect();
+    let can_update_in_place = parts.iter().count() == drawable_indices.len()
+        && parts.iter().all(|(part, mesh_handle, _)| {
+            let Some(new_sub) = model.submeshes.get(part.0) else {
+                return false;
+            };
+            let Some(old_sub) = preview.model.submeshes.get(part.0) else {
+                return false;
+            };
+            let Some(gpu_mesh) = meshes.get(&mesh_handle.0) else {
+                return false;
+            };
+            new_sub.material_slot == old_sub.material_slot
+                && new_sub.vertices.len() == old_sub.vertices.len()
+                && new_sub.indices.len() == old_sub.indices.len()
+                && gpu_mesh.count_vertices() == new_sub.vertices.len()
+        });
 
-            let mut entity = parent.spawn((
-                Mesh3d(mesh),
-                MeshMaterial3d(material),
-                Transform::default(),
-                Visibility::Inherited,
-                ModelPart(index),
-            ));
-            if model.skeleton.is_some() {
-                entity.insert(NoFrustumCulling);
+    if can_update_in_place {
+        for (part, mesh_handle, mat_handle) in &parts {
+            let submesh = &model.submeshes[part.0];
+            if let Some(gpu_mesh) = meshes.get_mut(&mesh_handle.0) {
+                if let Some(VertexAttributeValues::Float32x3(positions)) =
+                    gpu_mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
+                {
+                    for (dst, v) in positions.iter_mut().zip(&submesh.vertices) {
+                        *dst = v.position;
+                    }
+                }
+                if let Some(VertexAttributeValues::Float32x3(normals)) =
+                    gpu_mesh.attribute_mut(Mesh::ATTRIBUTE_NORMAL)
+                {
+                    for (dst, v) in normals.iter_mut().zip(&submesh.vertices) {
+                        *dst = v.normal;
+                    }
+                }
             }
-            if ui.state.shading == ShadingMode::Wire {
-                entity.insert(Wireframe);
-            }
-            if ui.state.shading == ShadingMode::Bones {
-                entity.insert(Visibility::Hidden);
+            if let Some(material) = materials.get_mut(&mat_handle.0) {
+                *material = preview_material(&submesh.material_slot, params, &textures);
             }
         }
-    });
+    } else {
+        commands.entity(root).despawn_descendants();
+        commands.entity(root).with_children(|parent| {
+            for (index, submesh) in model.submeshes.iter().enumerate() {
+                if submesh.vertices.is_empty() || submesh.indices.is_empty() {
+                    continue;
+                }
+                let mesh = meshes.add(submesh_to_mesh(submesh));
+                let material =
+                    materials.add(preview_material(&submesh.material_slot, params, &textures));
+
+                let mut entity = parent.spawn((
+                    Mesh3d(mesh),
+                    MeshMaterial3d(material),
+                    Transform::default(),
+                    Visibility::Inherited,
+                    ModelPart(index),
+                ));
+                if model.skeleton.is_some() {
+                    entity.insert(NoFrustumCulling);
+                }
+                if ui.state.shading == ShadingMode::Wire {
+                    entity.insert(Wireframe);
+                }
+                if ui.state.shading == ShadingMode::Bones {
+                    entity.insert(Visibility::Hidden);
+                }
+            }
+        });
+    }
 
     preview.model = model;
     preview.height = height;
     preview.age_profile = age_profile;
+    preview.clips_stale = !need_clips;
     preview.revision = preview.revision.wrapping_add(1);
     session.dirty = DirtyFlags::NONE;
 }

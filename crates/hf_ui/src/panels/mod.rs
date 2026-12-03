@@ -234,6 +234,7 @@ pub struct UiActions {
     pub open_recent: Option<PathBuf>,
     pub save: bool,
     pub save_as: bool,
+    pub quit: bool,
     pub undo: bool,
     pub redo: bool,
     pub export: bool,

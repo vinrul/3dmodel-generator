@@ -53,6 +53,9 @@ pub fn keyboard_shortcuts(
     if control && keys.just_pressed(KeyCode::KeyN) {
         requests.new_project = true;
     }
+    if control && keys.just_pressed(KeyCode::KeyQ) {
+        requests.quit = true;
+    }
     if control && keys.just_pressed(KeyCode::KeyZ) {
         requests.undo = true;
     }
@@ -87,6 +90,8 @@ pub fn handle_close_requests(
     for _event in events.read() {
         if session.has_unsaved_changes {
             session.pending_intent = Some(PendingIntent::Exit);
+            ui.state.settings_modal_open = false;
+            ui.state.export_modal_open = false;
             ui.state.unsaved_modal_open = true;
             write_recovery(&mut session, &orbit);
         } else {
@@ -242,6 +247,7 @@ pub fn studio_ui_system(
     actions.open_project |= keyboard.open_project;
     actions.save |= keyboard.save;
     actions.save_as |= keyboard.save_as;
+    actions.quit |= keyboard.quit;
     actions.undo |= keyboard.undo;
     actions.redo |= keyboard.redo;
     if let Some(focus) = keyboard.focus {
@@ -418,9 +424,23 @@ pub fn studio_ui_system(
         save_current(&mut session, &orbit, &mut ui.toast, context);
     }
 
+    if actions.quit {
+        if session.has_unsaved_changes {
+            session.pending_intent = Some(PendingIntent::Exit);
+            ui.state.settings_modal_open = false;
+            ui.state.export_modal_open = false;
+            ui.state.unsaved_modal_open = true;
+            write_recovery(&mut session, &orbit);
+        } else {
+            exit.send(AppExit::Success);
+        }
+    }
+
     if actions.new_project {
         if session.has_unsaved_changes {
             session.pending_intent = Some(PendingIntent::NewProject);
+            ui.state.settings_modal_open = false;
+            ui.state.export_modal_open = false;
             ui.state.unsaved_modal_open = true;
             write_recovery(&mut session, &orbit);
         } else {
@@ -513,6 +533,8 @@ fn request_open(
 ) {
     if session.has_unsaved_changes {
         session.pending_intent = Some(PendingIntent::Open(path));
+        ui.state.settings_modal_open = false;
+        ui.state.export_modal_open = false;
         ui.state.unsaved_modal_open = true;
         write_recovery(session, orbit);
     } else {
@@ -569,7 +591,7 @@ fn upload_logo(session: &mut Session, ui: &mut UiSession, context: &egui::Contex
         create_logo_decal(human, embedded.asset_id.clone(), label.clone(), Some(path));
         ui.state.selected_decal_index = human.decals.len().saturating_sub(1);
     }
-    session.mark_edited(DirtyFlags::TEXTURE);
+    session.mark_edited(DirtyFlags::MESH | DirtyFlags::TEXTURE);
     ui.state.active_tab = StudioTab::Logo;
     ui.toast
         .success(context, format!("Logo '{label}' di-embed ke proyek"));

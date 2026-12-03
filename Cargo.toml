@@ -44,9 +44,9 @@ hf_texture = { path = "crates/hf_texture" }
 hf_export = { path = "crates/hf_export" }
 hf_ui = { path = "crates/hf_ui" }
 
-# Fast & smooth dev performance on Windows (critical for Bevy 3D viewport & CPU texture baking)
+# Fast & smooth dev performance on Windows (critical for Bevy 3D viewport & real-time MakeHuman morphing)
 [profile.dev]
-opt-level = 1
+opt-level = 2
 
 [profile.dev.package."*"]
 opt-level = 3

@@ -94,6 +94,30 @@ pub enum Gender {
     Female,
 }
 
+/// Target mesh resolution / LOD preset for the generated 3D human.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MeshDetail {
+    /// Full-detail MakeHuman base topology (~15k–30k tris).
+    #[default]
+    High,
+    /// Game-ready Low-Poly MakeHuman topology (guaranteed ≤ 10,000 tris).
+    LowPoly,
+}
+
+impl MeshDetail {
+    /// Hard triangle ceiling enforced in `LowPoly` mode.
+    pub const LOW_POLY_MAX_TRIS: usize = 10_000;
+
+    #[must_use]
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::High => "Detail",
+            Self::LowPoly => "Low Poly",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProfileParams {
@@ -102,6 +126,8 @@ pub struct ProfileParams {
     pub age: f32,
     /// sRGB color in `0.0 ..= 1.0` per channel.
     pub skin_tone: [f32; 3],
+    /// Target mesh resolution (`High` full MakeHuman detail vs `LowPoly` ≤ 10,000 tris).
+    pub mesh_detail: MeshDetail,
 }
 
 impl Default for ProfileParams {
@@ -110,6 +136,7 @@ impl Default for ProfileParams {
             gender: Gender::Male,
             age: 30.0,
             skin_tone: [0.82, 0.64, 0.52],
+            mesh_detail: MeshDetail::High,
         }
     }
 }

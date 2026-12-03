@@ -19,7 +19,8 @@ pub use error::CoreError;
 pub use history::{HistoryStack, MAX_HISTORY_SNAPSHOTS};
 pub use params::{
     clamp_age, BodyParams, CharacterParams, ClothPattern, DecalMode, DecalZone, FaceParams, Gender,
-    HairParams, HumanParams, LogoDecal, ProfileParams, WardrobeParams, MAX_AGE, MIN_AGE,
+    HairParams, HumanParams, LogoDecal, MeshDetail, ProfileParams, WardrobeParams, MAX_AGE,
+    MIN_AGE,
 };
 pub use presets::{
     builtin_presets, find_preset, load_preset_file, load_presets_from_dir, InstitutionPreset,

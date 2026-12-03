@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use bevy::prelude::*;
 use bevy::render::render_asset::RenderAssetUsages;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use hf_core::{ClothPattern, DirtyFlags, EmbeddedAsset, HumanParams};
+use hf_core::{ClothPattern, DirtyFlags, EmbeddedAsset, Gender, HumanParams};
 use hf_export::{BakedMaterial, BakedTextureSet};
 use hf_mesh::makehuman::{
     bottom_texture_filename, eye_texture_filename, eyebrow_texture_filename, hair_texture_filename,
@@ -19,19 +19,45 @@ use image::RgbaImage;
 use crate::preview::{ModelPart, PreviewModel};
 use crate::session::Session;
 
+#[derive(Clone, PartialEq, Eq)]
+struct TopTexKey {
+    filename: Option<&'static str>,
+    pattern: ClothPattern,
+    primary: [u8; 3],
+    secondary: [u8; 3],
+}
+
 #[derive(Resource, Default)]
 pub struct PreviewTextures {
     baker: TextureBaker,
     pub logos: LogoCache,
     raw_mh_cache: HashMap<String, RgbaImage>,
+
+    // Cached GPU image handles + exact keys so dragging unrelated sliders does 0ms texture work
     skin: Option<Handle<Image>>,
+    skin_key: Option<&'static str>,
+
     eyes: Option<Handle<Image>>,
+    eye_key: Option<[u8; 3]>,
+
     eyebrows: Option<Handle<Image>>,
+    eyebrow_key: Option<&'static str>,
+
     hair: Option<Handle<Image>>,
+    hair_key: Option<Option<&'static str>>,
+
     top: Option<Handle<Image>>,
+    top_key: Option<TopTexKey>,
+
     bottom: Option<Handle<Image>>,
+    bottom_key: Option<Option<&'static str>>,
+
     shoes: Option<Handle<Image>>,
+    shoe_key: Option<Option<&'static str>>,
+
     hat: Option<Handle<Image>>,
+    hat_key: Option<Option<&'static str>>,
+
     badges: HashMap<String, Handle<Image>>,
 }
 
@@ -46,29 +72,22 @@ impl PreviewTextures {
         self.raw_mh_cache.get(filename)
     }
 
-    fn bake_skin_image(&mut self, params: &HumanParams) -> Option<RgbaImage> {
+    fn bake_skin_image_export(&mut self, params: &HumanParams) -> Option<RgbaImage> {
         let fname = skin_texture_filename(params.profile.age, params.profile.gender);
         let src = self.load_mh_raw(fname)?.clone();
-        // MakeHuman young/middle/old lightskinned base average is roughly [0.85, 0.70, 0.59]
-        let [tr, tg, tb] = params.profile.skin_tone;
-        let mul = [
-            (tr / 0.85).clamp(0.28, 1.35),
-            (tg / 0.70).clamp(0.22, 1.35),
-            (tb / 0.59).clamp(0.18, 1.35),
-        ];
-        Some(multiply_rgb(&src, mul, false))
+        let mul = skin_tint_mul(params.profile.skin_tone);
+        Some(multiply_rgb(&src, mul))
     }
 
     fn bake_eye_image(&mut self, params: &HumanParams) -> Option<RgbaImage> {
         let src = self.load_mh_raw(eye_texture_filename())?.clone();
         let [ir, ig, ib] = params.face.eye_color;
-        let mut out = src.clone();
+        let mut out = src;
         for p in out.pixels_mut() {
             let r = p[0] as f32 / 255.0;
             let g = p[1] as f32 / 255.0;
             let b = p[2] as f32 / 255.0;
             let luma = r * 0.299 + g * 0.587 + b * 0.114;
-            // Keep sclera crisp white (> 0.72) and pupil dark (< 0.10); tint iris smoothly
             let iris_mask = smoothstep(0.08, 0.22, luma) * (1.0 - smoothstep(0.62, 0.80, luma));
             let tr = r * (1.0 - iris_mask) + (luma * (ir * 1.85 + 0.12)).min(1.0) * iris_mask;
             let tg = g * (1.0 - iris_mask) + (luma * (ig * 1.85 + 0.12)).min(1.0) * iris_mask;
@@ -80,13 +99,23 @@ impl PreviewTextures {
         Some(out)
     }
 
-    fn bake_hair_like(&mut self, filename: &str, params: &HumanParams) -> Option<RgbaImage> {
+    fn neutral_hair_luma(&mut self, filename: &str) -> Option<RgbaImage> {
+        let src = self.load_mh_raw(filename)?;
+        Some(to_neutral_hair_luma(src))
+    }
+
+    fn neutral_fabric_luma(&mut self, filename: &str) -> Option<RgbaImage> {
+        let src = self.load_mh_raw(filename)?;
+        Some(to_neutral_fabric_luma(src))
+    }
+
+    fn bake_hair_export(&mut self, filename: &str, params: &HumanParams) -> Option<RgbaImage> {
         let src = self.load_mh_raw(filename)?.clone();
         let target = effective_hair_color(params);
         Some(colorize_hair(&src, target))
     }
 
-    fn bake_garment_image(
+    fn bake_garment_export(
         &mut self,
         filename: &str,
         color: [f32; 3],
@@ -100,8 +129,7 @@ impl PreviewTextures {
         }
     }
 
-    /// Bakes the complete export texture set for the current character,
-    /// mirroring the viewport MakeHuman textures so exported `.glb`/`.fbx`/`.blend` match 1:1.
+    /// Bakes the complete export texture set (CPU-baked for 100% glTF/FBX/Blender portability).
     pub fn export_texture_set(
         &mut self,
         model: &BuiltModel,
@@ -123,7 +151,7 @@ impl PreviewTextures {
         {
             let material = match &slot {
                 MaterialSlot::Skin => {
-                    if let Some(img) = self.bake_skin_image(params) {
+                    if let Some(img) = self.bake_skin_image_export(params) {
                         cloth([1.0, 1.0, 1.0], 0.56).with_albedo(img)
                     } else {
                         cloth(params.profile.skin_tone, 0.56)
@@ -138,7 +166,7 @@ impl PreviewTextures {
                 }
                 MaterialSlot::Generic(name) if name == "mh_eyebrows" => {
                     let fname = eyebrow_texture_filename(&params.face.eyebrow_preset);
-                    let albedo = self.bake_hair_like(fname, params);
+                    let albedo = self.bake_hair_export(fname, params);
                     BakedMaterial {
                         base_color_factor: [1.0, 1.0, 1.0, 1.0],
                         metallic_factor: 0.0,
@@ -148,9 +176,22 @@ impl PreviewTextures {
                         albedo,
                     }
                 }
+                MaterialSlot::Generic(name) if name == "mh_facial_hair" => {
+                    let mut m = cloth(hair_rgb, 0.80);
+                    m.double_sided = true;
+                    m
+                }
+                MaterialSlot::Generic(name) if name == "mh_stubble" => BakedMaterial {
+                    base_color_factor: [hair_rgb[0], hair_rgb[1], hair_rgb[2], 0.58],
+                    metallic_factor: 0.0,
+                    roughness_factor: 0.86,
+                    double_sided: true,
+                    alpha_blend: true,
+                    albedo: None,
+                },
                 MaterialSlot::Hair => {
                     if let Some(fname) = hair_texture_filename(&params.hair.style_preset) {
-                        let albedo = self.bake_hair_like(fname, params);
+                        let albedo = self.bake_hair_export(fname, params);
                         BakedMaterial {
                             base_color_factor: [1.0, 1.0, 1.0, 1.0],
                             metallic_factor: 0.02,
@@ -169,7 +210,7 @@ impl PreviewTextures {
                     let pat = (outfit.top_pattern != ClothPattern::Solid)
                         .then_some(&baked.top_cloth);
                     let img = top_texture_filename(&outfit.top_id, params.profile.gender)
-                        .and_then(|f| self.bake_garment_image(f, outfit.top_primary_color, pat))
+                        .and_then(|f| self.bake_garment_export(f, outfit.top_primary_color, pat))
                         .unwrap_or_else(|| baked.top_cloth.clone());
                     let mut m = cloth([1.0, 1.0, 1.0], 0.74).with_albedo(img);
                     m.double_sided = true;
@@ -177,7 +218,7 @@ impl PreviewTextures {
                 }
                 MaterialSlot::BottomCloth => {
                     if let Some(img) = bottom_texture_filename(&outfit.bottom_id)
-                        .and_then(|f| self.bake_garment_image(f, outfit.bottom_color, None))
+                        .and_then(|f| self.bake_garment_export(f, outfit.bottom_color, None))
                     {
                         let mut m = cloth([1.0, 1.0, 1.0], 0.76).with_albedo(img);
                         m.double_sided = true;
@@ -188,7 +229,7 @@ impl PreviewTextures {
                 }
                 MaterialSlot::Shoes => {
                     if let Some(img) = shoe_texture_filename(&outfit.shoe_id)
-                        .and_then(|f| self.bake_garment_image(f, outfit.shoe_color, None))
+                        .and_then(|f| self.bake_garment_export(f, outfit.shoe_color, None))
                     {
                         cloth([1.0, 1.0, 1.0], 0.52).with_albedo(img)
                     } else {
@@ -197,7 +238,7 @@ impl PreviewTextures {
                 }
                 MaterialSlot::Hat => {
                     let img = hat_texture_filename(&outfit.hat_id)
-                        .and_then(|f| self.bake_garment_image(f, outfit.hat_color, None))
+                        .and_then(|f| self.bake_garment_export(f, outfit.hat_color, None))
                         .unwrap_or_else(|| baked.hat.clone());
                     let mut m = cloth([1.0, 1.0, 1.0], 0.72).with_albedo(img);
                     m.double_sided = true;
@@ -246,6 +287,18 @@ impl PreviewTextures {
     }
 }
 
+fn color_u8(c: [f32; 3]) -> [u8; 3] {
+    [to_u8(c[0]), to_u8(c[1]), to_u8(c[2])]
+}
+
+fn skin_tint_mul(skin_tone: [f32; 3]) -> [f32; 3] {
+    [
+        (skin_tone[0] / 0.85).clamp(0.28, 1.30),
+        (skin_tone[1] / 0.70).clamp(0.22, 1.30),
+        (skin_tone[2] / 0.59).clamp(0.18, 1.30),
+    ]
+}
+
 fn effective_hair_color(params: &HumanParams) -> [f32; 3] {
     let age = evaluate_age_profile(params.profile.age, params.profile.gender);
     let blend = age.effective_grey(params.hair.grey_blend);
@@ -274,7 +327,6 @@ pub fn update_preview_textures(
     mut materials: ResMut<Assets<StandardMaterial>>,
     parts: Query<(&ModelPart, &MeshMaterial3d<StandardMaterial>)>,
 ) {
-    // Also refresh MakeHuman textures when RIG_AND_MESH changes (hair/garment/age/gender swap!)
     if !session
         .dirty
         .intersects(DirtyFlags::TEXTURE | DirtyFlags::RIG_AND_MESH)
@@ -286,74 +338,138 @@ pub fn update_preview_textures(
     };
     let assets = session.project.embedded_assets.clone();
 
-    // 1. Skin, Eyes, Eyebrows, Hair
-    if let Some(img) = textures.bake_skin_image(&params) {
-        let (w, h) = img.dimensions();
-        replace_image(&mut images, &mut textures.skin, w, h, img.into_raw());
+    // 1. Skin: upload raw MakeHuman skin PNG ONLY when age band or gender switches; GPU tints skin_tone!
+    let skin_fname = skin_texture_filename(params.profile.age, params.profile.gender);
+    if textures.skin_key != Some(skin_fname) {
+        if let Some(src) = textures.load_mh_raw(skin_fname).cloned() {
+            let (w, h) = src.dimensions();
+            replace_image(&mut images, &mut textures.skin, w, h, src.into_raw());
+            textures.skin_key = Some(skin_fname);
+        }
     }
-    if let Some(img) = textures.bake_eye_image(&params) {
-        let (w, h) = img.dimensions();
-        replace_image(&mut images, &mut textures.eyes, w, h, img.into_raw());
-    }
-    let eb_fname = eyebrow_texture_filename(&params.face.eyebrow_preset);
-    if let Some(img) = textures.bake_hair_like(eb_fname, &params) {
-        let (w, h) = img.dimensions();
-        replace_image(&mut images, &mut textures.eyebrows, w, h, img.into_raw());
-    }
-    if let Some(h_fname) = hair_texture_filename(&params.hair.style_preset) {
-        if let Some(img) = textures.bake_hair_like(h_fname, &params) {
+
+    // 2. Eyes: small texture, only re-bake when eye_color actually changes
+    let eye_k = color_u8(params.face.eye_color);
+    if textures.eye_key != Some(eye_k) {
+        if let Some(img) = textures.bake_eye_image(&params) {
             let (w, h) = img.dimensions();
-            replace_image(&mut images, &mut textures.hair, w, h, img.into_raw());
+            replace_image(&mut images, &mut textures.eyes, w, h, img.into_raw());
+            textures.eye_key = Some(eye_k);
+        }
+    }
+
+    // 3. Eyebrows: upload neutral alpha-luma once per preset; GPU tints hair color!
+    let eb_fname = eyebrow_texture_filename(&params.face.eyebrow_preset);
+    if textures.eyebrow_key != Some(eb_fname) {
+        if let Some(img) = textures.neutral_hair_luma(eb_fname) {
+            let (w, h) = img.dimensions();
+            replace_image(&mut images, &mut textures.eyebrows, w, h, img.into_raw());
+            textures.eyebrow_key = Some(eb_fname);
+        }
+    }
+
+    // 4. Hair: upload neutral alpha-luma once per hair style; GPU tints hair color + grey_blend!
+    let hair_fname = hair_texture_filename(&params.hair.style_preset);
+    if textures.hair_key != Some(hair_fname) {
+        if let Some(fname) = hair_fname {
+            if let Some(img) = textures.neutral_hair_luma(fname) {
+                let (w, h) = img.dimensions();
+                replace_image(&mut images, &mut textures.hair, w, h, img.into_raw());
+            }
+        } else {
+            textures.hair = None;
+        }
+        textures.hair_key = Some(hair_fname);
+    }
+
+    // 5. Top Cloth: Solid uses cached neutral fold luma + GPU tint (0ms); Pattern bakes only when changed!
+    let top_fname = top_texture_filename(&params.wardrobe.top_id, params.profile.gender);
+    let top_k = if params.wardrobe.top_pattern == ClothPattern::Solid {
+        TopTexKey {
+            filename: top_fname,
+            pattern: ClothPattern::Solid,
+            primary: [0, 0, 0],
+            secondary: [0, 0, 0],
         }
     } else {
-        textures.hair = None;
-    }
-
-    // 2. Wardrobe textures (combining real MakeHuman garment folds + user colors / ClothPattern)
-    let baked_pat = {
-        let PreviewTextures { baker, logos, .. } = &mut *textures;
-        baker.bake(&params.wardrobe, &params.decals, &assets, logos).ok()
+        TopTexKey {
+            filename: top_fname,
+            pattern: params.wardrobe.top_pattern,
+            primary: color_u8(params.wardrobe.top_primary_color),
+            secondary: color_u8(params.wardrobe.top_secondary_color),
+        }
     };
-
-    let pat_ref = baked_pat
-        .as_ref()
-        .filter(|_| params.wardrobe.top_pattern != ClothPattern::Solid)
-        .map(|b| &b.top_cloth);
-    if let Some(img) = top_texture_filename(&params.wardrobe.top_id, params.profile.gender)
-        .and_then(|f| textures.bake_garment_image(f, params.wardrobe.top_primary_color, pat_ref))
-        .or_else(|| baked_pat.as_ref().map(|b| b.top_cloth.clone()))
-    {
-        let (w, h) = img.dimensions();
-        replace_image(&mut images, &mut textures.top, w, h, img.into_raw());
+    if textures.top_key.as_ref() != Some(&top_k) {
+        if params.wardrobe.top_pattern == ClothPattern::Solid {
+            if let Some(fname) = top_fname {
+                if let Some(img) = textures.neutral_fabric_luma(fname) {
+                    let (w, h) = img.dimensions();
+                    replace_image(&mut images, &mut textures.top, w, h, img.into_raw());
+                }
+            } else {
+                textures.top = None;
+            }
+        } else {
+            let baked_pat = {
+                let PreviewTextures { baker, logos, .. } = &mut *textures;
+                baker.bake(&params.wardrobe, &[], &assets, logos).ok()
+            };
+            if let Some(baked) = baked_pat {
+                let img = top_fname
+                    .and_then(|f| {
+                        textures.load_mh_raw(f).cloned().map(|folds| {
+                            blend_pattern_with_folds(&folds, &baked.top_cloth)
+                        })
+                    })
+                    .unwrap_or(baked.top_cloth);
+                let (w, h) = img.dimensions();
+                replace_image(&mut images, &mut textures.top, w, h, img.into_raw());
+            }
+        }
+        textures.top_key = Some(top_k);
     }
 
-    if let Some(img) = bottom_texture_filename(&params.wardrobe.bottom_id)
-        .and_then(|f| textures.bake_garment_image(f, params.wardrobe.bottom_color, None))
-    {
-        let (w, h) = img.dimensions();
-        replace_image(&mut images, &mut textures.bottom, w, h, img.into_raw());
-    } else {
-        textures.bottom = None;
+    // 6. Bottom, Shoes, Hat: upload neutral fold luma ONCE per garment ID; GPU tints color!
+    let bot_fname = bottom_texture_filename(&params.wardrobe.bottom_id);
+    if textures.bottom_key != Some(bot_fname) {
+        if let Some(fname) = bot_fname {
+            if let Some(img) = textures.neutral_fabric_luma(fname) {
+                let (w, h) = img.dimensions();
+                replace_image(&mut images, &mut textures.bottom, w, h, img.into_raw());
+            }
+        } else {
+            textures.bottom = None;
+        }
+        textures.bottom_key = Some(bot_fname);
     }
 
-    if let Some(img) = shoe_texture_filename(&params.wardrobe.shoe_id)
-        .and_then(|f| textures.bake_garment_image(f, params.wardrobe.shoe_color, None))
-    {
-        let (w, h) = img.dimensions();
-        replace_image(&mut images, &mut textures.shoes, w, h, img.into_raw());
-    } else {
-        textures.shoes = None;
+    let shoe_fname = shoe_texture_filename(&params.wardrobe.shoe_id);
+    if textures.shoe_key != Some(shoe_fname) {
+        if let Some(fname) = shoe_fname {
+            if let Some(img) = textures.neutral_fabric_luma(fname) {
+                let (w, h) = img.dimensions();
+                replace_image(&mut images, &mut textures.shoes, w, h, img.into_raw());
+            }
+        } else {
+            textures.shoes = None;
+        }
+        textures.shoe_key = Some(shoe_fname);
     }
 
-    if let Some(img) = hat_texture_filename(&params.wardrobe.hat_id)
-        .and_then(|f| textures.bake_garment_image(f, params.wardrobe.hat_color, None))
-        .or_else(|| baked_pat.as_ref().map(|b| b.hat.clone()))
-    {
-        let (w, h) = img.dimensions();
-        replace_image(&mut images, &mut textures.hat, w, h, img.into_raw());
+    let hat_fname = hat_texture_filename(&params.wardrobe.hat_id);
+    if textures.hat_key != Some(hat_fname) {
+        if let Some(fname) = hat_fname {
+            if let Some(img) = textures.neutral_fabric_luma(fname) {
+                let (w, h) = img.dimensions();
+                replace_image(&mut images, &mut textures.hat, w, h, img.into_raw());
+            }
+        } else {
+            textures.hat = None;
+        }
+        textures.hat_key = Some(hat_fname);
     }
 
-    // 3. Upload ALL visible custom logo decals (both BakedTexture & BadgeMesh3D project cleanly!)
+    // 7. Custom logo badges (cached per embedded asset_id — decoded only once!)
     textures.badges.retain(|id, _| assets.contains_key(id));
     for asset in params
         .decals
@@ -374,6 +490,7 @@ pub fn update_preview_textures(
         }
     }
 
+    // Cheap O(submeshes) StandardMaterial uniform update (instant on GPU!)
     for (part, handle) in &parts {
         let Some(mesh) = preview.model.submeshes.get(part.0) else {
             continue;
@@ -392,11 +509,12 @@ fn replace_image(
     h: u32,
     bytes: Vec<u8>,
 ) {
-    // Re-create image if dimensions changed (e.g. swapping hair or shirt PNGs of different sizes!)
     let same_dims = handle
         .as_ref()
         .and_then(|h| images.get(h))
-        .is_some_and(|img| img.texture_descriptor.size.width == w && img.texture_descriptor.size.height == h);
+        .is_some_and(|img| {
+            img.texture_descriptor.size.width == w && img.texture_descriptor.size.height == h
+        });
     if same_dims {
         if let Some(image) = handle.as_ref().and_then(|h| images.get_mut(h)) {
             image.data = bytes;
@@ -435,7 +553,8 @@ pub fn preview_material(
         MaterialSlot::Skin => {
             if let Some(tex) = textures.skin.clone() {
                 material.base_color_texture = Some(tex);
-                material.base_color = Color::WHITE;
+                let [mr, mg, mb] = skin_tint_mul(params.profile.skin_tone);
+                material.base_color = Color::srgb(mr, mg, mb);
             } else {
                 material.base_color = srgb(params.profile.skin_tone);
             }
@@ -453,30 +572,46 @@ pub fn preview_material(
         }
         MaterialSlot::Generic(name) if name == "mh_eyebrows" => {
             material.base_color_texture = textures.eyebrows.clone();
-            material.base_color = Color::WHITE;
+            material.base_color = srgb(effective_hair_color(params));
             material.alpha_mode = AlphaMode::Blend;
             material.perceptual_roughness = 0.72;
             material.double_sided = true;
+            material.cull_mode = None;
+        }
+        MaterialSlot::Generic(name) if name == "mh_facial_hair" => {
+            material.base_color = srgb(effective_hair_color(params));
+            material.perceptual_roughness = 0.80;
+            material.double_sided = true;
+            material.cull_mode = None;
+        }
+        MaterialSlot::Generic(name) if name == "mh_stubble" => {
+            let [r, g, b] = effective_hair_color(params);
+            material.base_color = Color::srgba(r, g, b, 0.58);
+            material.alpha_mode = AlphaMode::Blend;
+            material.perceptual_roughness = 0.86;
+            material.double_sided = true;
+            material.cull_mode = None;
         }
         MaterialSlot::Hair => {
+            material.base_color = srgb(effective_hair_color(params));
             if let Some(tex) = textures.hair.clone() {
                 material.base_color_texture = Some(tex);
-                material.base_color = Color::WHITE;
                 material.alpha_mode = AlphaMode::Mask(0.32);
                 material.perceptual_roughness = 0.62;
-                material.double_sided = true;
-                material.cull_mode = None;
             } else {
-                material.base_color = srgb(effective_hair_color(params));
                 material.perceptual_roughness = 0.64;
-                material.double_sided = true;
-                material.cull_mode = None;
             }
+            material.double_sided = true;
+            material.cull_mode = None;
         }
         MaterialSlot::TopCloth => {
             if let Some(tex) = textures.top.clone() {
                 material.base_color_texture = Some(tex);
-                material.base_color = Color::WHITE;
+                material.base_color = if outfit.top_pattern == ClothPattern::Solid {
+                    srgb(outfit.top_primary_color)
+                } else {
+                    Color::WHITE
+                };
             } else {
                 material.base_color = srgb(outfit.top_primary_color);
             }
@@ -484,31 +619,19 @@ pub fn preview_material(
             material.cull_mode = None;
         }
         MaterialSlot::BottomCloth => {
-            if let Some(tex) = textures.bottom.clone() {
-                material.base_color_texture = Some(tex);
-                material.base_color = Color::WHITE;
-            } else {
-                material.base_color = srgb(outfit.bottom_color);
-            }
+            material.base_color = srgb(outfit.bottom_color);
+            material.base_color_texture = textures.bottom.clone();
             material.double_sided = true;
             material.cull_mode = None;
         }
         MaterialSlot::Shoes => {
-            if let Some(tex) = textures.shoes.clone() {
-                material.base_color_texture = Some(tex);
-                material.base_color = Color::WHITE;
-            } else {
-                material.base_color = srgb(outfit.shoe_color);
-            }
+            material.base_color = srgb(outfit.shoe_color);
+            material.base_color_texture = textures.shoes.clone();
             material.perceptual_roughness = 0.52;
         }
         MaterialSlot::Hat => {
-            if let Some(tex) = textures.hat.clone() {
-                material.base_color_texture = Some(tex);
-                material.base_color = Color::WHITE;
-            } else {
-                material.base_color = srgb(outfit.hat_color);
-            }
+            material.base_color = srgb(outfit.hat_color);
+            material.base_color_texture = textures.hat.clone();
             material.double_sided = true;
             material.cull_mode = None;
         }
@@ -556,7 +679,34 @@ pub fn preview_material(
     material
 }
 
-fn multiply_rgb(src: &RgbaImage, mul: [f32; 3], _preserve_alpha: bool) -> RgbaImage {
+fn to_neutral_hair_luma(src: &RgbaImage) -> RgbaImage {
+    let mut out = src.clone();
+    for p in out.pixels_mut() {
+        if p[3] == 0 {
+            continue;
+        }
+        let luma = (p[0] as f32 * 0.299 + p[1] as f32 * 0.587 + p[2] as f32 * 0.114) / 255.0;
+        let v = to_u8((0.42 + luma * 0.95).clamp(0.22, 1.0));
+        p[0] = v;
+        p[1] = v;
+        p[2] = v;
+    }
+    out
+}
+
+fn to_neutral_fabric_luma(src: &RgbaImage) -> RgbaImage {
+    let mut out = src.clone();
+    for p in out.pixels_mut() {
+        let luma = (p[0] as f32 * 0.299 + p[1] as f32 * 0.587 + p[2] as f32 * 0.114) / 255.0;
+        let v = to_u8((0.36 + luma * 0.92).clamp(0.18, 1.0));
+        p[0] = v;
+        p[1] = v;
+        p[2] = v;
+    }
+    out
+}
+
+fn multiply_rgb(src: &RgbaImage, mul: [f32; 3]) -> RgbaImage {
     let mut out = src.clone();
     for p in out.pixels_mut() {
         p[0] = to_u8((p[0] as f32 / 255.0) * mul[0]);
@@ -566,7 +716,6 @@ fn multiply_rgb(src: &RgbaImage, mul: [f32; 3], _preserve_alpha: bool) -> RgbaIm
     out
 }
 
-/// Colorizes MakeHuman strand hair / eyebrow alpha textures cleanly for dark, brown, blonde, or grey hair.
 fn colorize_hair(src: &RgbaImage, target: [f32; 3]) -> RgbaImage {
     let mut out = src.clone();
     for p in out.pixels_mut() {
@@ -574,7 +723,6 @@ fn colorize_hair(src: &RgbaImage, target: [f32; 3]) -> RgbaImage {
             continue;
         }
         let luma = (p[0] as f32 * 0.299 + p[1] as f32 * 0.587 + p[2] as f32 * 0.114) / 255.0;
-        // Lift strand micro-variation around 0.55..1.25 so dark/blonde/grey colors stay crisp & textured
         let shade = (0.38 + luma * 1.35).clamp(0.18, 1.35);
         p[0] = to_u8(target[0] * shade);
         p[1] = to_u8(target[1] * shade);
@@ -583,7 +731,6 @@ fn colorize_hair(src: &RgbaImage, target: [f32; 3]) -> RgbaImage {
     out
 }
 
-/// Colorizes MakeHuman clothing/shoe textures while preserving folds, stitching, buttons, and seams.
 fn colorize_fabric(src: &RgbaImage, target: [f32; 3]) -> RgbaImage {
     let mut out = src.clone();
     for p in out.pixels_mut() {
@@ -596,7 +743,6 @@ fn colorize_fabric(src: &RgbaImage, target: [f32; 3]) -> RgbaImage {
     out
 }
 
-/// Multiplies MakeHuman garment fold shading over a procedural uniform pattern (Camo TNI, Batik Korpri, Pinstripe).
 fn blend_pattern_with_folds(folds: &RgbaImage, pattern: &RgbaImage) -> RgbaImage {
     let (fw, fh) = folds.dimensions();
     let (pw, ph) = pattern.dimensions();
@@ -637,3 +783,6 @@ fn srgb(color: [f32; 3]) -> Color {
     let [r, g, b] = color.map(|v| v.clamp(0.0, 1.0));
     Color::srgb(r, g, b)
 }
+
+#[allow(dead_code)]
+fn _gender_check(_g: Gender) {}

@@ -263,6 +263,11 @@ fn draw_file_menu(
                         open_settings(state, studio);
                         close = true;
                     }
+                    ui.add_space(4.0);
+                    if menu_button(ui, theme, "Keluar", "Ctrl+Q", Some(Icon::Close)).committed {
+                        actions.quit = true;
+                        close = true;
+                    }
 
                     if !studio.recent_projects.is_empty() {
                         ui.add_space(4.0);

@@ -552,6 +552,19 @@ def build_proxies_and_textures():
     )
     print(f"  {'hat_fedora':22s}: {nv:4d} verts, {nf:4d} faces, {nd:4d} delVerts")
 
+    # 8. CC0 Low-Poly Body Topologies (male1591 & female1605, ~3,140–3,168 tris uncut)
+    for out_id, src_name in [
+        ("body_low_male", "male1591"),
+        ("body_low_female", "female1605"),
+    ]:
+        nv, nf, nd = write_proxy(
+            out_id,
+            os.path.join(MH_DATA, "proxymeshes", src_name, f"{src_name}.npz"),
+            os.path.join(MH_DATA, "proxymeshes", src_name, f"{src_name}.mhpxy"),
+            "skin_young_male.png" if "male" in out_id else "skin_young_female.png",
+        )
+        print(f"  {out_id:22s}: {nv:4d} verts, {nf:4d} faces, {nd:4d} delVerts")
+
 
 if __name__ == "__main__":
     ensure_dirs()

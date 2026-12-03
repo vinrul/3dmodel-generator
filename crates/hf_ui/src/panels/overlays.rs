@@ -20,6 +20,11 @@ pub fn show(
         return;
     }
 
+    let escape_pressed = context.input(|input| input.key_pressed(egui::Key::Escape));
+
+    // Backdrop sits on `Order::Foreground` (blocking studio panels, viewport & HUD),
+    // while modal windows sit strictly above it on `Order::Tooltip` so every modal
+    // button and input receives clicks cleanly.
     egui::Area::new(egui::Id::new("hf_modal_backdrop"))
         .fixed_pos(egui::Pos2::ZERO)
         .order(egui::Order::Foreground)
@@ -30,13 +35,24 @@ pub fn show(
         });
 
     if state.unsaved_modal_open {
-        unsaved_modal(context, theme, state, actions);
-    }
-    if state.export_modal_open {
-        export_modal(context, theme, state, studio, actions);
-    }
-    if state.settings_modal_open {
-        settings_modal(context, theme, state, studio, actions);
+        if escape_pressed {
+            actions.modal_choice = Some(ModalChoice::Cancel);
+            state.unsaved_modal_open = false;
+        } else {
+            unsaved_modal(context, theme, state, actions);
+        }
+    } else if state.export_modal_open {
+        if escape_pressed {
+            state.export_modal_open = false;
+        } else {
+            export_modal(context, theme, state, studio, actions);
+        }
+    } else if state.settings_modal_open {
+        if escape_pressed {
+            state.settings_modal_open = false;
+        } else {
+            settings_modal(context, theme, state, studio, actions);
+        }
     }
 }
 
@@ -55,6 +71,7 @@ fn unsaved_modal(
     actions: &mut UiActions,
 ) {
     egui::Window::new("hf_unsaved_modal")
+        .order(egui::Order::Tooltip)
         .title_bar(false)
         .resizable(false)
         .movable(false)
@@ -62,7 +79,7 @@ fn unsaved_modal(
         .anchor(Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .frame(modal_frame(theme))
         .show(context, |ui| {
-            ui.set_width(380.0);
+            ui.set_width(410.0);
             ui.label(
                 egui::RichText::new("Simpan perubahan sebelum keluar?")
                     .size(16.0)
@@ -144,6 +161,7 @@ fn export_modal(
     }
 
     egui::Window::new("hf_export_modal")
+        .order(egui::Order::Tooltip)
         .title_bar(false)
         .resizable(false)
         .movable(false)
@@ -256,6 +274,7 @@ fn settings_modal(
     actions: &mut UiActions,
 ) {
     egui::Window::new("hf_settings_modal")
+        .order(egui::Order::Tooltip)
         .title_bar(false)
         .resizable(false)
         .movable(false)

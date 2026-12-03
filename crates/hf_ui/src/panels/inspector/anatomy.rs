@@ -101,6 +101,53 @@ pub(crate) fn profile_tab(
     let _ = hf_section_card(
         ui,
         theme,
+        "profile_mesh_detail",
+        "Kualitas Mesh",
+        true,
+        true,
+        |ui, reset| {
+            if reset {
+                human.profile.mesh_detail = ProfileParams::default().mesh_detail;
+                note_reset(actions, DirtyFlags::MESH);
+            }
+            let mut detail_index = match human.profile.mesh_detail {
+                hf_core::MeshDetail::High => 0,
+                hf_core::MeshDetail::LowPoly => 1,
+            };
+            let detail_response = crate::widgets::hf_segmented(
+                ui,
+                theme,
+                "profile_mesh_detail_seg",
+                &["Detail", "Low Poly (≤10k)"],
+                &mut detail_index,
+            );
+            if detail_response.changed {
+                human.profile.mesh_detail = if detail_index == 0 {
+                    hf_core::MeshDetail::High
+                } else {
+                    hf_core::MeshDetail::LowPoly
+                };
+            }
+            track(actions, detail_response, DirtyFlags::MESH);
+            ui.label(
+                egui::RichText::new(match human.profile.mesh_detail {
+                    hf_core::MeshDetail::High => {
+                        "Detail penuh MakeHuman (~15k–30k tris) dengan 66 tulang Mixamo."
+                    }
+                    hf_core::MeshDetail::LowPoly => {
+                        "Topologi Low Poly MakeHuman (maks. 10.000 tris) untuk game/web, tetap 66 tulang Mixamo."
+                    }
+                })
+                .size(9.5)
+                .color(theme.colors.text_muted),
+            );
+            WidgetResponse::NONE
+        },
+    );
+
+    let _ = hf_section_card(
+        ui,
+        theme,
         "profile_skin",
         "Warna Kulit",
         true,

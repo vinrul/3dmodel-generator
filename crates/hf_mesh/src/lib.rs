@@ -16,6 +16,7 @@ mod wardrobe_details;
 
 #[path = "glb_loader_mixamo.rs"]
 pub mod glb_loader;
+pub mod decimate;
 pub mod human;
 pub mod makehuman;
 pub mod normals;

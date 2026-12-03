@@ -116,3 +116,129 @@ fn makehuman_nose_mancung_vs_pesek_and_custom_logo_decal_work() {
         .iter()
         .any(|s| s.material_slot == MaterialSlot::Hat));
 }
+
+#[test]
+fn eyebrow_thickness_and_facial_hair_presets_visibly_affect_mesh() {
+    let mut thin = HumanParams::default();
+    thin.face.eyebrow_thickness = 0.5;
+    let m_thin = build_human_model(&thin).expect("thin eyebrows");
+
+    let mut thick = HumanParams::default();
+    thick.face.eyebrow_thickness = 1.5;
+    let m_thick = build_human_model(&thick).expect("thick eyebrows");
+
+    let brow_span = |m: &hf_mesh::BuiltModel| {
+        let eb = m
+            .submeshes
+            .iter()
+            .find(|s| s.name == "Eyebrows")
+            .expect("eyebrows submesh");
+        let min_y = eb.vertices.iter().map(|v| v.position[1]).fold(f32::INFINITY, f32::min);
+        let max_y = eb.vertices.iter().map(|v| v.position[1]).fold(f32::NEG_INFINITY, f32::max);
+        max_y - min_y
+    };
+    assert!(
+        brow_span(&m_thick) > brow_span(&m_thin) * 1.35,
+        "thick eyebrow span ({}) must clearly exceed thin ({})",
+        brow_span(&m_thick),
+        brow_span(&m_thin)
+    );
+
+    // None omits facial hair
+    let none = build_human_model(&HumanParams::default()).expect("no facial hair");
+    assert!(!none.submeshes.iter().any(|s| s.name == "FacialHair"));
+
+    // All 4 facial hair presets produce valid skinned submeshes
+    for preset in ["stubble", "mustache", "goatee", "full_beard"] {
+        let mut p = HumanParams::default();
+        p.hair.facial_hair_preset = preset.to_owned();
+        let m = build_human_model(&p).expect(preset);
+        m.validate().expect(preset);
+        let fh = m
+            .submeshes
+            .iter()
+            .find(|s| s.name == "FacialHair")
+            .unwrap_or_else(|| panic!("missing FacialHair submesh for {preset}"));
+        assert!(fh.triangle_count() > 20, "{preset} should have sculpted triangles");
+    }
+}
+
+#[test]
+fn low_poly_mode_stays_under_10k_tris_for_default_and_heaviest_presets() {
+    use hf_core::MeshDetail;
+
+    // 1. Default Male: High vs LowPoly
+    let high = build_human_model(&HumanParams::default()).expect("high detail male");
+    let mut low_male_p = HumanParams::default();
+    low_male_p.profile.mesh_detail = MeshDetail::LowPoly;
+    let low_male = build_human_model(&low_male_p).expect("low poly male");
+    low_male.validate().expect("low poly male valid");
+    assert_eq!(
+        low_male.skeleton.as_ref().expect("skeleton").bones.len(),
+        BONE_COUNT
+    );
+    assert!(
+        high.stats.total_triangles > MeshDetail::LOW_POLY_MAX_TRIS,
+        "high detail should exceed 10k tris (got {})",
+        high.stats.total_triangles
+    );
+    assert!(
+        low_male.stats.total_triangles <= MeshDetail::LOW_POLY_MAX_TRIS
+            && low_male.stats.total_triangles >= 2_500,
+        "low poly default male tris out of expected range: {}",
+        low_male.stats.total_triangles
+    );
+    assert!(
+        low_male.stats.total_vertices < high.stats.total_vertices,
+        "low poly vertices ({}) should be well below high detail ({})",
+        low_male.stats.total_vertices,
+        high.stats.total_vertices
+    );
+
+    // 2. Default Female in LowPoly (uses female1605 CC0 proxy)
+    let mut low_female_p = HumanParams::default();
+    low_female_p.profile.gender = Gender::Female;
+    low_female_p.profile.mesh_detail = MeshDetail::LowPoly;
+    let low_female = build_human_model(&low_female_p).expect("low poly female");
+    low_female.validate().expect("low poly female valid");
+    assert!(
+        low_female.stats.total_triangles <= MeshDetail::LOW_POLY_MAX_TRIS
+            && low_female.stats.total_triangles >= 2_500,
+        "low poly female tris out of expected range: {}",
+        low_female.stats.total_triangles
+    );
+
+    // 3. Worst-case heaviest wardrobe + hair + full beard + fedora + accessories in LowPoly
+    let mut heavy = HumanParams::default();
+    heavy.profile.mesh_detail = MeshDetail::LowPoly;
+    heavy.hair.style_preset = "bob".to_owned();
+    heavy.hair.facial_hair_preset = "full_beard".to_owned();
+    heavy.wardrobe.top_id = "jacket_formal".to_owned();
+    heavy.wardrobe.bottom_id = "shorts".to_owned();
+    heavy.wardrobe.shoe_id = "sneakers".to_owned();
+    heavy.wardrobe.hat_id = "fedora".to_owned();
+    heavy.wardrobe.accessories = vec!["glasses".to_owned(), "watch".to_owned()];
+    let low_heavy = build_human_model(&heavy).expect("low poly heavy combo");
+    low_heavy.validate().expect("low poly heavy valid");
+    assert!(
+        low_heavy.stats.total_triangles <= MeshDetail::LOW_POLY_MAX_TRIS,
+        "heaviest low poly combo exceeded 10,000 tris: {}",
+        low_heavy.stats.total_triangles
+    );
+    assert!(
+        low_heavy.stats.total_triangles >= 4_000,
+        "heaviest low poly combo was over-decimated: {}",
+        low_heavy.stats.total_triangles
+    );
+    eprintln!(
+        "MeshDetail stats -> High male: {} tris / {} verts | LowPoly male: {} tris / {} verts | LowPoly female: {} tris / {} verts | LowPoly heavy: {} tris / {} verts",
+        high.stats.total_triangles,
+        high.stats.total_vertices,
+        low_male.stats.total_triangles,
+        low_male.stats.total_vertices,
+        low_female.stats.total_triangles,
+        low_female.stats.total_vertices,
+        low_heavy.stats.total_triangles,
+        low_heavy.stats.total_vertices,
+    );
+}

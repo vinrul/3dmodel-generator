@@ -56,6 +56,7 @@ fn main() {
         .add_systems(
             Update,
             (
+                interaction::handle_close_requests,
                 interaction::keyboard_shortcuts,
                 animation::advance_playback,
                 interaction::studio_ui_system,
@@ -65,7 +66,6 @@ fn main() {
                 spin_turntable,
                 sync_grid,
                 interaction::autosave_system,
-                interaction::handle_close_requests,
             )
                 .chain(),
         )

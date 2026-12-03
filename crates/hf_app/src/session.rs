@@ -174,6 +174,7 @@ pub struct AppRequests {
     pub open_project: bool,
     pub save: bool,
     pub save_as: bool,
+    pub quit: bool,
     pub undo: bool,
     pub redo: bool,
     pub toggle_turntable: bool,

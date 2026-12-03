@@ -39,6 +39,18 @@ pub fn show(
                                 .strong()
                                 .color(theme.colors.accent_hover),
                         );
+                        if let Some(human) = project.payload.as_human() {
+                            stat_separator(ui, theme);
+                            ui.label(
+                                egui::RichText::new(human.profile.mesh_detail.display_name())
+                                    .size(11.5)
+                                    .strong()
+                                    .color(match human.profile.mesh_detail {
+                                        hf_core::MeshDetail::High => theme.colors.text_secondary,
+                                        hf_core::MeshDetail::LowPoly => theme.colors.success,
+                                    }),
+                            );
+                        }
                         stat_separator(ui, theme);
                         stat(ui, theme, "Tris", &format_count(studio.stats.triangles));
                         stat_separator(ui, theme);
